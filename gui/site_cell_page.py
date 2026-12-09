@@ -99,6 +99,7 @@ class SiteCellPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("维护基站小区工参（PCI / CI / 频点 / 坐标）与人工邻区关系，供轨迹核查与 PCI 回填")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)

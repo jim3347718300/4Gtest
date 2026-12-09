@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QVBoxLayout,
     QWidget,
@@ -37,6 +38,52 @@ def make_button(
     if tooltip:
         button.setToolTip(tooltip)
     return button
+
+
+class ResponsiveSplitter(QSplitter):
+    """窄窗口自动由横排切竖排，避免 14 寸 1080P 上出现整页横向滚动。"""
+
+    def __init__(
+        self,
+        orientation=Qt.Horizontal,
+        *,
+        narrow_below: int = 1100,
+        narrow_orientation=Qt.Vertical,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(orientation, parent)
+        self._preferred_orientation = orientation
+        self._narrow_orientation = narrow_orientation
+        self._narrow_below = int(narrow_below)
+        self._switching_orientation = False
+
+    def _apply_responsive_orientation(self, width: int | None = None) -> None:
+        if self._switching_orientation:
+            return
+        available = self.width() if width is None else int(width)
+        target = (
+            self._narrow_orientation
+            if available < self._narrow_below
+            else self._preferred_orientation
+        )
+        if target == self.orientation():
+            return
+        self._switching_orientation = True
+        try:
+            sizes = self.sizes()
+            self.setOrientation(target)
+            if sizes:
+                self.setSizes(sizes)
+        finally:
+            self._switching_orientation = False
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._apply_responsive_orientation(event.size().width())
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._apply_responsive_orientation()
 
 
 class Card(QFrame):

@@ -15,9 +15,10 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:  # pragma: no cover - 环境相关
-    from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication, QDialog
 except ImportError:  # pragma: no cover
     QApplication = None  # type: ignore[assignment]
+    QDialog = None  # type: ignore[assignment]
 
 from collector.adb_client import AdbClient
 from collector.config import CollectorConfig
@@ -32,6 +33,7 @@ from gui.context import build_context
 from gui.export_center import EXPORT_SPECS, ExportCenterDialog
 from gui.main_window import MainWindow
 from gui.geo_map_page import GeoMapPage
+from gui.project_page import ImportPreviewDialog
 from gui.settings import GuiSettings
 from gui.site_cell_page import SiteCellPage
 from gui.trace_page import TracePage
@@ -355,7 +357,9 @@ class GuiSmokeTest(DatabaseTestCase):
             self.window._switch_page(page_key)
             self.assertEqual(self.window.stack.currentIndex(), module_index)
             self.assertTrue(self.window.nav_buttons[module_index].isChecked())
-            self.assertIs(self.window._page_tabs[page_key].currentWidget(), page)
+            current = self.window._page_tabs[page_key].currentWidget()
+            self.assertIs(current.widget(), page)
+            self.assertIs(self.window._page_scrolls[page_key], current)
             self.assertEqual(self.window.current_page_key(), page_key)
             self.assertEqual(page._project_id, pid)
         self.assertTrue(self.window._shortcuts[5].key().toString().endswith("6"))
@@ -363,6 +367,38 @@ class GuiSmokeTest(DatabaseTestCase):
         self.assertIn("Ctrl+1~6", self.window.sidebar_hint.text())
         self.assertEqual(self.window._page_tabs["points"].count(), 2)
         self.assertEqual(self.window._page_tabs["geo"].count(), 2)
+
+    def test_window_geometry_fits_1280x672_screen(self) -> None:
+        """按 14 寸 1080P / 150% 的 1280x672 可用区域计算启动尺寸。"""
+        from PyQt5.QtCore import QRect
+
+        with patch.object(
+            MainWindow, "_available_screen_geometry", return_value=QRect(0, 0, 1280, 672)
+        ):
+            self.window._apply_initial_geometry()
+        self.assertEqual((self.window.width(), self.window.height()), (1248, 640))
+        self.assertLessEqual(self.window.minimumWidth(), 1280)
+        self.assertLessEqual(self.window.minimumHeight(), 672)
+
+    def test_pages_are_scrollable_on_14_inch_1080p(self) -> None:
+        """14 寸 1080P / 150% 缩放约为 1280x672；窗口不得超出且页面可滚动。"""
+        from PyQt5.QtCore import Qt
+
+        self.window.resize(1240, 640)
+        self.window._switch_page("execution")
+        self.app.processEvents()
+        self.assertLessEqual(self.window.minimumWidth(), 1280)
+        self.assertLessEqual(self.window.minimumHeight(), 680)
+        self.assertLessEqual(self.window.width(), 1280)
+        self.assertLessEqual(self.window.height(), 680)
+        scroll = self.window._page_scrolls["execution"]
+        self.assertIs(scroll.widget(), self.window.execution_page)
+        self.assertTrue(scroll.widgetResizable())
+        # 执行页配置区较高；640 逻辑高度下应出现可用的垂直滚动范围。
+        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+        # 窄屏下三列横排改为竖排，避免 466px 的整页横向滚动。
+        self.assertEqual(self.window.execution_page.splitter.orientation(), Qt.Vertical)
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
 
     def test_geo_map_page_registers_source_and_projects_traces(self) -> None:
         """地理图页：登记离线底图 + 会话轨迹归一化上图（坐标转换走服务层）。"""
@@ -730,6 +766,52 @@ class GuiSmokeTest(DatabaseTestCase):
         self.assertTrue(self.window.results_page.export_center_btn.isEnabled())
         self.assertEqual(len(self.window.NAV_ITEMS), 6)
         self.assertEqual(len(self.window._shortcuts), 11)
+
+    def test_project_archive_buttons_export_and_import(self) -> None:
+        """工程页：导出工程包 + 预览对话框 + 后台导入（不真正弹系统对话框）。"""
+        pid = self.create_project("P-ARCHIVE-GUI")
+        self.add_point(pid, "1F", "大厅")
+        page = self.window.project_page
+        page.refresh()
+        self.app.processEvents()
+        self.assertTrue(page.export_btn.isEnabled())
+        self.assertTrue(page.import_btn.isEnabled())
+
+        archive_path = Path(self._tmp_dir.name) / "gui.4gproj"
+        with patch("gui.project_page.choose_export_path", return_value=archive_path), patch(
+            "gui.project_page.show_info"
+        ), patch("gui.project_page.show_error"):
+            page._export_project()
+            page.runner.wait(5000)
+            self.app.processEvents()
+        self.assertTrue(archive_path.is_file())
+        self.assertTrue(page.export_btn.isEnabled())
+
+        info = self.context.archive_service.inspect_package(archive_path)
+        dialog = ImportPreviewDialog(info, page)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.project_no(), "P-ARCHIVE-GUI-导入1")
+        dialog.no_edit.setText("GUI-IMPORT")
+        self.assertEqual(dialog.project_no(), "GUI-IMPORT")
+
+        with patch(
+            "gui.project_page.QFileDialog.getOpenFileName",
+            return_value=(str(archive_path), "4G 工程包 (*.4gproj)"),
+        ), patch.object(
+            ImportPreviewDialog, "exec_", return_value=QDialog.Accepted
+        ), patch.object(
+            ImportPreviewDialog, "project_no", return_value="GUI-IMPORT"
+        ), patch(
+            "gui.project_page.show_info"
+        ), patch("gui.project_page.show_error"):
+            page._import_project()
+            page.runner.wait(5000)
+            self.app.processEvents()
+        rows = self.context.project_service.list_projects()
+        self.assertEqual(len(rows), 2)
+        imported = next(row for row in rows if row["project_no"] == "GUI-IMPORT")
+        self.assertEqual(imported["site_name"], "测试站点")
+        self.assertTrue(page.import_btn.isEnabled())
 
     def test_export_center_batches_csv_to_timestamped_folder(self) -> None:
         """导出中心：勾选多项 -> 同一批次目录 -> 文件名稳定、内容可读。"""

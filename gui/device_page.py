@@ -32,6 +32,7 @@ from gui.theme import signal_color
 from gui.widgets import (
     Card,
     KeyValueRow,
+    ResponsiveSplitter,
     confirm,
     make_button,
     set_table_columns,
@@ -103,6 +104,7 @@ class DevicePage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("自动检测 ADB 设备；USB / WiFi 一键切换；采集过程中断连会弹窗告警")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)
@@ -153,8 +155,9 @@ class DevicePage(QWidget):
         list_card.add(self.scan_label)
         root.addWidget(list_card, 3)
 
-        bottom = QHBoxLayout()
-        bottom.setSpacing(12)
+        bottom = ResponsiveSplitter(Qt.Horizontal, narrow_below=1200)
+        bottom.setChildrenCollapsible(False)
+        bottom.setHandleWidth(6)
 
         self.info_tabs = QTabWidget()
         detail_card = Card("设备详情", "数据口径与采集器一致（dumpsys telephony.registry 主卡）")
@@ -199,7 +202,8 @@ class DevicePage(QWidget):
         corner_layout.addWidget(self.info_stamp)
         corner_layout.addWidget(self.detail_refresh_btn)
         self.info_tabs.setCornerWidget(corner, Qt.TopRightCorner)
-        bottom.addWidget(self.info_tabs, 3)
+        bottom.addWidget(self.info_tabs)
+        bottom.setStretchFactor(0, 3)
 
         action_card = Card("连接管理", "USB 转 WiFi 需要先用数据线连一次手机（adb tcpip）")
         self.apk_btn = make_button(
@@ -245,8 +249,9 @@ class DevicePage(QWidget):
         hint.setWordWrap(True)
         action_card.add(hint)
         action_card.body.addStretch(1)
-        bottom.addWidget(action_card, 3)
-        root.addLayout(bottom, 2)
+        bottom.addWidget(action_card)
+        bottom.setStretchFactor(1, 3)
+        root.addWidget(bottom, 2)
 
     @staticmethod
     def _row(*widgets: QWidget) -> QHBoxLayout:

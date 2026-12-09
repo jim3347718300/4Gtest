@@ -27,7 +27,6 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QSpinBox,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -52,6 +51,7 @@ from gui.preflight_dialog import PreflightDialog
 from gui.quality_dialog import QualityDialog
 from gui.widgets import (
     Card,
+    ResponsiveSplitter,
     confirm,
     format_coord,
     make_button,
@@ -163,6 +163,7 @@ class ExecutionPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("单点一键执行：全量射频 → Ping → 速率 → 5 次语音拨测；每步结果实时落库，可暂停/续测")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)
@@ -187,7 +188,7 @@ class ExecutionPage(QWidget):
 
         root.addWidget(self._build_config_card())
 
-        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter = ResponsiveSplitter(Qt.Horizontal, narrow_below=1480)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._build_points_card())
         self.splitter.addWidget(self._build_map_card())

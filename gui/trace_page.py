@@ -286,6 +286,7 @@ class TracePage(QWidget):
             "按会话留存逐样本轨迹（射频 / PCI / GNSS / 邻区 / 事件），可回放坐标路径与 RSRP 趋势"
         )
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)

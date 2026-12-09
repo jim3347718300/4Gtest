@@ -15,6 +15,7 @@ from services.maintenance_service import MaintenanceService
 from services.map_service import MapService
 from services.monitor_service import MonitorService
 from services.point_template_service import PointTemplateService
+from services.project_archive_service import ProjectArchiveService
 from services.project_service import ProjectService
 from gui.settings import GuiSettings
 from services.query_service import QueryService
@@ -33,6 +34,7 @@ class AppContext:
     point_service: PointTemplateService
     map_service: MapService
     maintenance_service: MaintenanceService
+    archive_service: ProjectArchiveService
     device_service: DeviceService | None = None
     device_error: str = ""
     collect_service: CollectService | None = None
@@ -95,6 +97,7 @@ def build_context(
         point_service=PointTemplateService(db),
         map_service=MapService(db),
         maintenance_service=MaintenanceService(db),
+        archive_service=ProjectArchiveService(db),
         device_service=device_service,
         device_error=error,
         collect_service=collect_service,

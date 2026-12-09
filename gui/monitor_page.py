@@ -143,6 +143,7 @@ class MonitorPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("实时服务小区 / 邻区排序与强干扰高亮 / 射频事件告警 / 趋势曲线 / 问题点位一键筛选")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)

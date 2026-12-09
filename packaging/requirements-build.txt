@@ -1,0 +1,5 @@
+# PyInstaller 构建依赖（运行依赖见项目根 requirements.txt）
+# 固定版本，保证不同机器构建出的目录结构一致。
+pyinstaller==6.19.0
+pyinstaller-hooks-contrib==2026.11
+-r ../requirements.txt

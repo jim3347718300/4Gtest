@@ -1,11 +1,11 @@
 """SQLite 连接管理与事务控制。
 
 设计要点：
-* 数据库文件固定放在软件目录（survey_data.db），是唯一可信数据源；
+* 数据库文件放在软件数据目录（源码根目录 / exe 所在目录的 survey_data.db），是唯一可信数据源；
 * 每个线程一条连接（WAL 支持多读单写），进程内写操作由 RLock 串行化；
 * isolation_level=None，事务完全显式（BEGIN IMMEDIATE / COMMIT / ROLLBACK），
   避免 Python 隐式事务造成 SQLITE_BUSY_SNAPSHOT；
-* 建库脚本在单个事务内执行，失败整体回滚；
+* 建库脚本从只读资源目录读取，打包后位于 ``_internal/db/schema.sql``；
 * schema 版本记录在 PRAGMA user_version，不额外占用业务表。
 """
 
@@ -14,13 +14,13 @@ from __future__ import annotations
 import logging
 import shutil
 import sqlite3
-import sys
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
+from app_paths import data_dir, resource_dir
 from db import migrations
 from db.exceptions import DatabaseError, SchemaVersionError
 
@@ -28,9 +28,14 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 5
 DB_FILENAME = "survey_data.db"
-_SCHEMA_FILE = Path(__file__).resolve().with_name("schema.sql")
 _LOCK_RETRIES = 3
 _RETRY_DELAYS = (0.05, 0.15, 0.4)
+
+
+def schema_path() -> Path:
+    """返回建库脚本路径：源码 ``db/schema.sql`` / 打包 ``_internal/db/schema.sql``。"""
+    return resource_dir() / "db" / "schema.sql"
+
 
 # 每条连接都必须应用（journal_mode / foreign_keys 均为连接级设置）
 _DEFAULT_PRAGMAS = (
@@ -45,12 +50,8 @@ _DEFAULT_PRAGMAS = (
 
 
 def default_db_path() -> Path:
-    """软件目录下的数据库文件（PyInstaller 打包后取 exe 所在目录）。"""
-    if getattr(sys, "frozen", False):
-        base = Path(sys.executable).resolve().parent
-    else:
-        base = Path(__file__).resolve().parents[1]
-    return base / DB_FILENAME
+    """软件数据目录下的数据库文件（打包后取 exe 所在目录）。"""
+    return data_dir() / DB_FILENAME
 
 
 class DatabaseManager:
@@ -143,7 +144,7 @@ class DatabaseManager:
 
     def _create_schema(self, conn: sqlite3.Connection) -> None:
         """全新数据库：单个事务执行完整建库脚本。"""
-        script = _SCHEMA_FILE.read_text(encoding="utf-8")
+        script = schema_path().read_text(encoding="utf-8")
         wrapped = f"BEGIN;\n{script}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
         try:
             conn.executescript(wrapped)

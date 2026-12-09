@@ -28,8 +28,13 @@ gui_stderr.log
 gui_start_error.log
 gui_pid.txt
 
-# 点位四周照片（运行时生成，可随工程拷贝，但不进版本库）
+# 点位四周照片 / 外链地图 / 地理源文件（运行时生成，可随工程包迁移，但不进版本库）
 photos/
+map_assets/
+geo_assets/
+
+# 工程包（含真实勘察数据，禁止入库）
+*.4gproj
 
 # ---------------------------------------------------------------------------
 # 构建 / 虚拟环境
@@ -37,6 +42,7 @@ photos/
 build/
 dist/
 *.spec
+!packaging/4gtest.spec
 .venv/
 venv/
 

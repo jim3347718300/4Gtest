@@ -1,9 +1,13 @@
 """采集器配置：adb 路径、超时、采样节奏、日志目录。
 
-默认值面向"软件目录即工作目录"的绿色部署：
-    g:\\4Gtest\\tools\\platform-tools\\adb.exe   adb 二进制（随软件分发）
-    g:\\4Gtest\\survey_data.db                 数据库（与 db 层一致）
-    g:\\4Gtest\\logs\\collector               采集日志 / 原始报文归档
+默认值面向“软件目录即工作目录”的绿色部署：
+    tools\\platform-tools\\adb.exe   adb 二进制（随软件分发）
+    survey_data.db                 数据库（与 db 层一致）
+    logs\\collector                采集日志 / 原始报文归档
+
+源码运行时 ``ROOT_DIR`` 为项目根目录；PyInstaller 打包后为 exe 所在目录。
+adb、APK 等只读资源单独从 ``RESOURCE_DIR``（onedir 下为 ``_internal``）读取。
+
 命令行与环境变量（ADB_PATH / ANDROID_SERIAL / FG_INTERVAL_MS / FG_SAMPLE_COUNT / FG_DB_PATH）
 都可以覆盖，便于现场临时调整。
 """
@@ -14,14 +18,18 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
-TOOLS_DIR = ROOT_DIR / "tools" / "platform-tools"
+from app_paths import data_dir, resource_dir
+
+ROOT_DIR = data_dir()
+RESOURCE_DIR = resource_dir()
+TOOLS_DIR = RESOURCE_DIR / "tools" / "platform-tools"
 LOG_DIR = ROOT_DIR / "logs"
 PROBE_DIR = LOG_DIR / "probe_bootstrap"
-LOCAL_APK_DIR = ROOT_DIR / "apk"
+LOCAL_APK_DIR = RESOURCE_DIR / "apk"
 DEFAULT_DB_PATH = ROOT_DIR / "survey_data.db"
 # 点位四周照片（可选步骤）落盘目录：photos/<工程>/<楼层>/p<点位>/
 PHOTO_DIR = ROOT_DIR / "photos"
+
 
 _ADB_NAMES = ("adb.exe", "adb")
 

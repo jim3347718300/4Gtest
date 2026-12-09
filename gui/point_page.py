@@ -174,6 +174,7 @@ class PointPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("底层/顶层必测，中间层每隔 3~4 层抽测一层；每层默认 9 个固定点位 + 3 个自定义点位")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)

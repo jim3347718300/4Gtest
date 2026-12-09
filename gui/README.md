@@ -20,7 +20,7 @@ python -m gui
 
 | 一级模块 | 页内 Tab | 文件 | 覆盖需求 |
 | --- | --- | --- | --- |
-| 工程与点位 | 工程管理 / 采样点配置 | `gui/project_page.py` / `gui/point_page.py` | 工程新建/搜索/打开/继续/归档/删除/数据库维护；楼层与点位模板、批量初始化、点位增删改、**地图布点**（页内第二个 Tab：导入平面图、图上摆点/拖动）、点位表「地图」「GPS坐标」列 |
+| 工程与点位 | 工程管理 / 采样点配置 | `gui/project_page.py` / `gui/point_page.py` | 工程新建/搜索/打开/继续/归档/删除/数据库维护/**工程包导入导出**；楼层与点位模板、批量初始化、点位增删改、**地图布点**（页内第二个 Tab：导入平面图、图上摆点/拖动）、点位表「地图」「GPS坐标」列 |
 | 设备与采集 | 设备连接 / 测试执行 | `gui/device_page.py` / `gui/execution_page.py` | ADB 设备、自动安装手机端 APK、USB↔WiFi、断连横幅；单点/批量/断点续测/语音拨测、执行前自检、只读平面图（列表/地图双向联动）、执行日志、结果导出入口、四周照片 |
 | 实时分析 | 实时分析 | `gui/monitor_page.py` | 22 项实时服务小区指标、8 指标趋势曲线、邻区排序/强干扰高亮、射频事件、历史趋势、问题点位；卫星定位卡片（经纬度/精度/可见与定位卫星/逐颗卫星）；事件走顶部非模态横幅 |
 | 轨迹与地图 | 测试轨迹 / 离线地理图 | `gui/trace_page.py` / `gui/geo_map_page.py` | 会话创建/暂停/继续/结束、逐样本轨迹采集、坐标路径与 RSRP 趋势回放；离线地理源登记（WGS84/GCJ-02/BD-09/图片）、轨迹统一转 WGS84 后上图 |
@@ -42,7 +42,7 @@ gui/
   app.py            # 启动入口：配置 -> 建库 -> 服务 -> 主窗口
   context.py        # AppContext：一次构建全部 service（页面共享）
   main_window.py    # 顶部状态栏 + 非模态横幅 + 6 模块导航（页内 Tab） + 托盘/快捷键
-  project_page.py   # 工程管理页 + 工程表单/清理对话框
+  project_page.py   # 工程管理页 + 工程表单/清理/工程包导入预览对话框
   point_page.py     # 采样点配置页 + 地图布点 Tab + 单点新增对话框
   map_image.py      # 平面图位图化：图片走 Qt、PDF 走 pypdfium2，统一输出 PNG 字节
   map_canvas.py     # 地图画布：QGraphicsView + 可拖动的点位标记（归一化坐标）
@@ -80,6 +80,9 @@ GUI 冒烟测试使用临时文件，避免污染现场设置。
   只自动执行一次，已就绪时不会重复安装。
 * `services/maintenance_service.py`：在线备份、带安全副本的还原、按状态/保留天数清理、
   `VACUUM` 整理。
+* `services/project_archive_service.py`：`.4gproj` 工程包导出 / 预览 / 导入；
+  导出使用只读快照并只保留目标工程，导入永远创建新工程并重映射主键、外键、
+  轨迹 JSON 中的已知 ID 与附件路径。
 * `services/preflight_service.py`：执行前只读自检（adb / 设备 / 号码 / 通话状态 / 点位范围），
   返回阻塞项与提醒项，由 `gui/preflight_dialog.py` 展示。
 * 数据层新增：`SamplePointDAO.insert_many_ignore()`、`ProjectDAO.delete_by_status()/cascade_counts()`、
@@ -206,6 +209,44 @@ GUI 冒烟测试使用临时文件，避免污染现场设置。
 老库第一次用新版本启动时，会先在线备份成 `survey_data.db.before-v2-YYYYmmdd-HHMMSS`
 再升级；升级失败整步回滚，备份可直接用「工程管理 → 数据库还原」恢复。
 
+## 工程包导入 / 导出（.4gproj）
+
+「工程管理」页操作行新增 **导出工程包 / 导入工程包**，用于整工程迁移或交付：
+
+1. 选中工程 → **导出工程包** → 选择保存位置，生成单个 `*.4gproj` 文件；
+2. **导入工程包** → 选择 `.4gproj` → 预览来源工程 / 点位 / 会话 / 轨迹 / 附件数量 →
+   可修改导入后的工程编号 → 后台导入。
+
+工程包是带版本号的 ZIP：
+
+```
+manifest.json                format_version / schema_version=5 / counts / 每个文件的 SHA-256
+data/project.db              只含目标工程的 SQLite 子库（保留原主键）
+files/photos/<照片ID>/...    四周照片
+files/maps/<地图ID>/...      storage_kind=file 的平面图外链文件
+files/geo/<地理源ID>/...     离线地理源文件
+```
+
+行为约定：
+
+* 导出通过 `DatabaseManager.backup()` 的只读快照完成，不修改当前数据库，不影响正在采集；
+  工程包内只保留目标工程，其它工程及其从属数据被隔离；
+* 导入**永远创建新工程**，不覆盖已有工程；`project_no` 冲突时自动建议
+  `原编号-导入1/2/...`，预览对话框里可改，事务内会再次检查唯一性；
+* 全部主键 / 外键重新映射（工程、点位、会话、事件、地图/标记/配准点、GNSS/卫星、
+  照片、工参/邻区、地理源），轨迹 `events_json` / `raw_json` 中的已知 ID 同步改写；
+  JSON 解析失败只警告并保留原文；
+* 导入后瞬时状态归一化：工程 `testing -> paused`、会话 `running -> paused`、
+  点位 `testing -> pending`，避免新工程显示为仍在采集；
+* 附件路径改写到新工程：`photos/<新工程编号>/<楼层>/p<新点位>_<名称>/`、
+  `map_assets/<新工程编号>/`、`geo_assets/<新工程编号>/`；缺失附件只警告，
+  数据库路径仍指向新工程的预期位置，不阻断导入；
+* 导入前校验 ZIP 路径（拒绝 Zip Slip / 绝对路径 / 符号链接）、manifest 格式与
+  schema 版本、数据库 SHA-256 / `integrity_check` / `foreign_key_check`、
+  单工程约束和每个附件哈希；导入失败回滚数据库事务并删除本次已复制文件；
+* `manifest.json` 不写本机绝对路径；`*.4gproj`、`photos/`、`map_assets/`、
+  `geo_assets/` 已加入 `.gitignore`。
+
 ## 测试
 
 ```powershell
@@ -214,7 +255,7 @@ python -m unittest tests.test_maintenance tests.test_device_service tests.test_d
 python -m unittest tests.test_device_details tests.test_monitor_service -v
 python -m unittest tests.test_gui_settings tests.test_preflight_service tests.test_quality_dialog -v
 python -m unittest tests.test_map_migration tests.test_map_service tests.test_map_image tests.test_map_canvas -v
-python -m unittest tests.test_exporters -v
+python -m unittest tests.test_exporters tests.test_project_archive -v
 python -m unittest tests.test_gui_smoke -v      # 无显示器时自动使用 offscreen
 python -m unittest discover -s tests -t . -q   # 全量回归
 ```

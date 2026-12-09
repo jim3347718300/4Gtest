@@ -246,6 +246,7 @@ class ExportCenterDialog(QDialog):
         )
         subtitle.setObjectName("sectionSub")
         subtitle.setWordWrap(True)
+        subtitle.setWordWrap(True)
         root.addWidget(title)
         root.addWidget(subtitle)
 

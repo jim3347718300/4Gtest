@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
+    QScrollArea,
     QShortcut,
     QStackedWidget,
     QStatusBar,
@@ -52,6 +53,12 @@ logger = logging.getLogger(__name__)
 
 class MainWindow(QMainWindow):
     """六个一级模块（页内 Tab） + 常驻设备状态栏 + 提示 / 托盘 / 快捷键。"""
+
+    # 1360x880 是开发机上的舒适尺寸；14 寸 1080P 在 150% 缩放下只有
+    # 约 1280x672 的可用逻辑区域，因此启动尺寸必须按屏幕收敛。
+    DEFAULT_WINDOW_SIZE = (1360, 880)
+    MIN_WINDOW_SIZE = (1100, 640)
+    SCREEN_MARGIN = 32
 
     # Navigation contract: the tuple order is the sidebar order and must match
     # MODULE_PAGES. Never insert a page by shifting hard-coded indices; add a
@@ -104,8 +111,7 @@ class MainWindow(QMainWindow):
         self._alert_timer.setSingleShot(True)
         self._alert_timer.timeout.connect(self._hide_alert)
         self.setWindowTitle("4G 射频信号全量采集工具")
-        self.resize(1360, 880)
-        self.setMinimumSize(1180, 760)
+        self._apply_initial_geometry()
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -144,6 +150,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self._module_tabs: list[QTabWidget] = []
         self._page_tabs: dict[str, QTabWidget] = {}
+        self._page_scrolls: dict[str, QScrollArea] = {}
         self._page_tab_index: dict[str, int] = {}
         self._page_module: dict[str, int] = {}
         self._module_last_page: dict[int, str] = {}
@@ -159,7 +166,9 @@ class MainWindow(QMainWindow):
                 tabs.tabBar().setVisible(False)
             for page_key, title in pages:
                 page = self._pages[page_key]
-                tab_index = tabs.addTab(page, title)
+                scroll = self._wrap_page(page)
+                tab_index = tabs.addTab(scroll, title)
+                self._page_scrolls[page_key] = scroll
                 self._page_tabs[page_key] = tabs
                 self._page_tab_index[page_key] = tab_index
                 self._page_module[page_key] = module_index
@@ -181,6 +190,74 @@ class MainWindow(QMainWindow):
         if context.device_service is None:
             self.device_status.set_error(context.device_error or "adb 不可用")
         self._restore_session()
+
+    # ------------------------------------------------------------------
+    # 窗口尺寸 / 高 DPI 适配
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _wrap_page(page: QWidget) -> QScrollArea:
+        """页面内容超过可用高度时滚动，而不是把底部按钮挤出屏幕。
+
+        14 寸 1080P 在 150% 缩放下，Windows 可用逻辑区域通常只有
+        1280x672 左右；各业务页本身仍保留舒适的最小尺寸，外层由
+        QScrollArea 兜底。
+        """
+        scroll = QScrollArea()
+        scroll.setObjectName("pageScroll")
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setWidget(page)
+        return scroll
+
+    @staticmethod
+    def _available_screen_geometry():
+        screen = QApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else None
+
+    def _apply_initial_geometry(self) -> None:
+        """按当前屏幕可用区域确定启动尺寸，避免高缩放笔记本上越界。"""
+        available = self._available_screen_geometry()
+        if available is None:
+            self.setMinimumSize(*self.MIN_WINDOW_SIZE)
+            self.resize(*self.DEFAULT_WINDOW_SIZE)
+            return
+        max_width = max(1, available.width() - self.SCREEN_MARGIN)
+        max_height = max(1, available.height() - self.SCREEN_MARGIN)
+        min_width = min(self.MIN_WINDOW_SIZE[0], max(800, max_width))
+        min_height = min(self.MIN_WINDOW_SIZE[1], max(480, max_height))
+        self.setMinimumSize(min_width, min_height)
+        width = min(self.DEFAULT_WINDOW_SIZE[0], max(min_width, max_width))
+        height = min(self.DEFAULT_WINDOW_SIZE[1], max(min_height, max_height))
+        self.resize(width, height)
+        self.move(
+            available.x() + max(0, (available.width() - width) // 2),
+            available.y() + max(0, (available.height() - height) // 2),
+        )
+
+    def _fit_window_to_screen(self) -> None:
+        """把旧 gui.ini 里过大的窗口/越界位置收敛回当前屏幕。"""
+        if self.isMaximized() or self.isFullScreen():
+            return
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        max_width = max(1, available.width() - self.SCREEN_MARGIN)
+        max_height = max(1, available.height() - self.SCREEN_MARGIN)
+        min_width = min(self.MIN_WINDOW_SIZE[0], max(800, max_width))
+        min_height = min(self.MIN_WINDOW_SIZE[1], max(480, max_height))
+        self.setMinimumSize(min_width, min_height)
+        width = max(min_width, min(self.width(), max_width))
+        height = max(min_height, min(self.height(), max_height))
+        if (width, height) != (self.width(), self.height()):
+            self.resize(width, height)
+        frame = self.frameGeometry()
+        x = min(max(frame.x(), available.x()), available.x() + available.width() - width)
+        y = min(max(frame.y(), available.y()), available.y() + available.height() - height)
+        if (x, y) != (frame.x(), frame.y()):
+            self.move(x, y)
 
     # ------------------------------------------------------------------
     # 布局
@@ -697,14 +774,14 @@ class MainWindow(QMainWindow):
 
     def _restore_window(self) -> None:
         settings = self.context.settings
-        if settings is None:
-            return
-        geometry = settings.window_geometry()
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-        state = settings.window_state()
-        if state is not None:
-            self.restoreState(state)
+        if settings is not None:
+            geometry = settings.window_geometry()
+            if geometry is not None:
+                self.restoreGeometry(geometry)
+            state = settings.window_state()
+            if state is not None:
+                self.restoreState(state)
+        self._fit_window_to_screen()
 
     def _restore_session(self) -> None:
         settings = self.context.settings

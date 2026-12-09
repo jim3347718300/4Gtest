@@ -21,7 +21,6 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -32,6 +31,7 @@ from db.models import GEO_SOURCE_KIND, label_of
 from gui.context import AppContext
 from gui.widgets import (
     Card,
+    ResponsiveSplitter,
     confirm,
     make_button,
     set_table_columns,
@@ -197,6 +197,7 @@ class GeoMapPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("登记 WGS84 / GCJ-02 / BD-09 / 图片底图，按会话把逐样本轨迹投影到底图上")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)
@@ -219,7 +220,7 @@ class GeoMapPage(QWidget):
         header.addWidget(self.refresh_btn)
         root.addLayout(header)
 
-        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter = ResponsiveSplitter(Qt.Horizontal, narrow_below=1200)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._build_source_panel())
         self.splitter.addWidget(self._build_map_card())

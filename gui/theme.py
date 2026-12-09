@@ -29,6 +29,8 @@ APP_QSS = """
 * { font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC"; }
 QWidget { font-size: 13px; color: #1f2937; }
 QMainWindow, QDialog, QWidget#page { background: #f3f5f9; }
+QScrollArea#pageScroll { border: none; background: #f3f5f9; }
+QScrollArea#pageScroll > QWidget > QWidget { background: #f3f5f9; }
 QToolTip { background: #111827; color: #f9fafb; border: none; padding: 4px 8px; }
 
 /* ---------------- 左侧导航 ---------------- */

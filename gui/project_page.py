@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
 from db.exceptions import DuplicateRecordError
 from db.models import OPERATOR, PROJECT_STATUS, label_of, now_text
 from gui.context import AppContext
+from gui.export_paths import choose_export_path, default_export_dir
 from gui.widgets import (
     Card,
     confirm,
@@ -39,6 +40,7 @@ from gui.widgets import (
 )
 from gui.workers import TaskRunner
 from services.maintenance_service import MaintenanceService
+from services.project_archive_service import ProjectPackageInfo
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +147,61 @@ class ProjectFormDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
+# 工程包导入预览
+# ---------------------------------------------------------------------------
+class ImportPreviewDialog(QDialog):
+    """导入前展示工程包来源/统计，并允许修改新工程编号。"""
+
+    def __init__(self, info: ProjectPackageInfo, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.info = info
+        self.setWindowTitle("导入工程包")
+        self.setMinimumWidth(620)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 14)
+        layout.setSpacing(12)
+
+        summary = QLabel(info.summary())
+        summary.setObjectName("cardHint")
+        summary.setWordWrap(True)
+        summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(summary)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.no_edit = QLineEdit(info.suggested_project_no)
+        self.no_edit.setPlaceholderText("导入后使用的工程编号（不能与现有工程重复）")
+        form.addRow("导入后工程编号 *", self.no_edit)
+        layout.addLayout(form)
+
+        hint = QLabel(
+            "导入会创建新工程，不会覆盖原工程；工程包中的主键、点位、会话、"
+            "轨迹和附件路径会自动重新映射。缺失附件只提示，不阻断导入。"
+        )
+        hint.setObjectName("cardHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("开始导入")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def project_no(self) -> str:
+        return self.no_edit.text().strip()
+
+    def accept(self) -> None:
+        if not self.project_no():
+            show_error(self, "导入工程包", "工程编号不能为空")
+            return
+        super().accept()
+
+
+# ---------------------------------------------------------------------------
 # 历史数据清理
 # ---------------------------------------------------------------------------
 class CleanupDialog(QDialog):
@@ -234,6 +291,7 @@ class ProjectPage(QWidget):
         self._rows: dict[int, sqlite3.Row] = {}
         self._device_hint: Callable[[], str] = lambda: ""
         self._current_pid: int | None = None
+        self._archive_busy = False
         self._build_ui()
         self.refresh()
 
@@ -252,6 +310,7 @@ class ProjectPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("新建工程 -> 打开继续测试 -> 采样点配置；历史工程可归档 / 删除，数据库可备份还原")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)
@@ -312,11 +371,16 @@ class ProjectPage(QWidget):
         self.resume_btn.clicked.connect(self._resume_project)
         self.archive_btn = make_button("归档")
         self.archive_btn.clicked.connect(self._archive_project)
+        self.import_btn = make_button("导入工程包")
+        self.import_btn.setToolTip("从 .4gproj 工程包恢复一个全新工程（含照片/地图/地理源）")
+        self.import_btn.clicked.connect(self._import_project)
+        self.export_btn = make_button("导出工程包", tooltip="把当前工程导出为单个 .4gproj 文件")
+        self.export_btn.clicked.connect(self._export_project)
         self.delete_btn = make_button("删除工程", danger=True)
         self.delete_btn.clicked.connect(self._delete_project)
         for button in (
-            self.new_btn, self.edit_btn, self.open_btn,
-            self.resume_btn, self.archive_btn, self.delete_btn,
+            self.new_btn, self.edit_btn, self.open_btn, self.resume_btn,
+            self.archive_btn, self.import_btn, self.export_btn, self.delete_btn,
         ):
             action_row.addWidget(button)
         action_row.addStretch(1)
@@ -431,6 +495,8 @@ class ProjectPage(QWidget):
         self.resume_btn.setEnabled(has and status != "archived")
         self.resume_btn.setText("继续测试" if status != "testing" else "进入测试")
         self.archive_btn.setEnabled(has and status != "archived")
+        self.export_btn.setEnabled(has and not self._archive_busy)
+        self.import_btn.setEnabled(not self._archive_busy)
         self.delete_btn.setEnabled(has)
         if has:
             self._current_pid = current[0]
@@ -534,6 +600,91 @@ class ProjectPage(QWidget):
             self._current_pid = None
         self.refresh()
         self.notify.emit(f"工程已删除：{row['project_no']}")
+
+    # ------------------------------------------------------------------
+    # 工程包导入 / 导出
+    # ------------------------------------------------------------------
+    def _set_archive_busy(self, busy: bool) -> None:
+        self._archive_busy = busy
+        self._update_actions()
+
+    def _export_project(self) -> None:
+        current = self._current()
+        if current is None:
+            return
+        project_id, row = current
+        project_no = str(row["project_no"])
+        target = choose_export_path(
+            self,
+            self.context.settings,
+            f"{project_no}_工程包",
+            "4gproj",
+            caption="导出工程包",
+        )
+        if target is None:
+            return
+        service = self.context.archive_service
+        self._set_archive_busy(True)
+        self.notify.emit(f"正在导出工程包：{project_no}…")
+        self.runner.submit(
+            lambda: service.export_project(project_id, target),
+            self._on_export_done,
+            self._on_archive_error,
+            name="export_project",
+        )
+
+    def _on_export_done(self, result: object) -> None:
+        self._set_archive_busy(False)
+        summary = result.summary() if hasattr(result, "summary") else str(result)
+        show_info(self, "导出工程包", summary)
+        self.notify.emit(f"工程包已导出：{summary.splitlines()[0]}")
+
+    def _import_project(self) -> None:
+        source, _filter = QFileDialog.getOpenFileName(
+            self,
+            "导入工程包",
+            str(default_export_dir(self.context.settings)),
+            "4G 工程包 (*.4gproj);;所有文件 (*.*)",
+        )
+        if not source:
+            return
+        try:
+            info = self.context.archive_service.inspect_package(source)
+        except Exception as exc:  # noqa: BLE001 - 校验失败直接展示中文原因
+            show_error(self, "导入工程包", exc)
+            return
+        dialog = ImportPreviewDialog(info, self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        project_no = dialog.project_no()
+        service = self.context.archive_service
+        self._set_archive_busy(True)
+        self.notify.emit(f"正在导入工程包：{info.project_no}…")
+        self.runner.submit(
+            lambda: service.import_project(source, project_no=project_no),
+            self._on_import_done,
+            self._on_archive_error,
+            name="import_project",
+        )
+
+    def _on_import_done(self, result: object) -> None:
+        self._set_archive_busy(False)
+        project_id = getattr(result, "project_id", None)
+        if project_id is not None:
+            self._current_pid = int(project_id)
+        self.refresh()
+        summary = result.summary() if hasattr(result, "summary") else str(result)
+        show_info(self, "导入工程包", summary)
+        # 先让所有页面重新加载列表，再发最终状态提示，避免被通用提示覆盖
+        self.database_changed.emit()
+        self.notify.emit(
+            f"工程包已导入：{getattr(result, 'project_no', '')}（未自动打开）"
+        )
+
+    def _on_archive_error(self, exc: BaseException) -> None:
+        self._set_archive_busy(False)
+        show_error(self, "工程包操作失败", exc)
+        self.notify.emit(f"工程包操作失败：{exc}")
 
     # ------------------------------------------------------------------
     # 数据库维护

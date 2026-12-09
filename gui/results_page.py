@@ -101,6 +101,7 @@ class ResultsPage(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("工程汇总 / 点位结果 / 明细查看；CSV 与 PDF 统一从「导出中心」批量导出")
         subtitle.setObjectName("sectionSub")
+        subtitle.setWordWrap(True)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(title)

@@ -2,6 +2,15 @@
 
 from services.device_service import DeviceProfile, DeviceService, SignalSnapshot
 from services.geo_source_service import GeoSourceService, ProjectedTrace
+from services.heatmap_scan_service import (
+    HeatmapScanError,
+    HeatmapScanService,
+    ScanCapture,
+    ScanPosition,
+    ScanRecordResult,
+    ScanStats,
+    ScanTarget,
+)
 from services.maintenance_service import CleanupResult, DatabaseInfo, MaintenanceService
 from services.point_template_service import (
     DEFAULT_POINT_TEMPLATES,
@@ -28,6 +37,8 @@ __all__ = [
     "Floor",
     "FloorPlan",
     "GeoSourceService",
+    "HeatmapScanError",
+    "HeatmapScanService",
     "InitResult",
     "MaintenanceService",
     "ProjectedTrace",
@@ -36,6 +47,11 @@ __all__ = [
     "ProjectService",
     "QueryService",
     "SampleResult",
+    "ScanCapture",
+    "ScanPosition",
+    "ScanRecordResult",
+    "ScanStats",
+    "ScanTarget",
     "SampleResultService",
     "SignalSnapshot",
     "SiteCellService",

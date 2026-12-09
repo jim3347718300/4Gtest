@@ -493,13 +493,14 @@ class PointMarker(_RowModel):
     x_norm: float | None = None
     y_norm: float | None = None
     note: str | None = None
+    gps_anchor: int | None = None
     create_time: str | None = None
     update_time: str | None = None
 
 
 @dataclass
 class MapAnchor(_RowModel):
-    """配准控制点（t_map_anchor）。第一版只落表，不做坐标换算。"""
+    """室内配准控制点快照（t_map_anchor）：局部 ENU + 经纬度 + 归一化坐标。"""
 
     id_field: ClassVar[str] = "anchor_id"
     anchor_id: int | None = None
@@ -630,6 +631,40 @@ class SampleTrace(_RowModel):
     accuracy_v: float | None = None
     neighbors_json: str | None = None
     events_json: str | None = None
+    raw_json: str | None = None
+    create_time: str | None = None
+
+
+@dataclass
+class HeatmapScan(_RowModel):
+    """室内扫图采样（t_heatmap_scan）：GPS + 射频指标，仅用于热力图。"""
+
+    id_field: ClassVar[str] = "scan_id"
+    scan_id: int | None = None
+    project_id: int | None = None
+    map_id: int | None = None
+    sample_time: str | None = None
+    source: str | None = None
+    rsrp: float | None = None
+    rsrq: float | None = None
+    sinr: float | None = None
+    rssi: float | None = None
+    level: int | None = None
+    pci: int | None = None
+    ci: int | None = None
+    enb_id: int | None = None
+    tac: int | None = None
+    earfcn: int | None = None
+    band: str | None = None
+    bandwidth: float | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    altitude: float | None = None
+    speed: float | None = None
+    bearing: float | None = None
+    accuracy_h: float | None = None
+    accuracy_v: float | None = None
+    neighbors_json: str | None = None
     raw_json: str | None = None
     create_time: str | None = None
 

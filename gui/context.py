@@ -11,6 +11,9 @@ from collector.errors import CollectorError
 from db.database import DatabaseManager
 from services.analysis_service import AnalysisService
 from services.device_service import DeviceService
+from services.heatmap_scan_service import HeatmapScanService
+from services.indoor_calibration_service import IndoorCalibrationService
+from services.indoor_heatmap_service import IndoorHeatmapService
 from services.maintenance_service import MaintenanceService
 from services.map_service import MapService
 from services.monitor_service import MonitorService
@@ -33,6 +36,9 @@ class AppContext:
     query_service: QueryService
     point_service: PointTemplateService
     map_service: MapService
+    indoor_calibration_service: IndoorCalibrationService
+    indoor_heatmap_service: IndoorHeatmapService
+    heatmap_scan_service: HeatmapScanService
     maintenance_service: MaintenanceService
     archive_service: ProjectArchiveService
     device_service: DeviceService | None = None
@@ -96,6 +102,9 @@ def build_context(
         query_service=QueryService(db),
         point_service=PointTemplateService(db),
         map_service=MapService(db),
+        indoor_calibration_service=IndoorCalibrationService(db),
+        indoor_heatmap_service=IndoorHeatmapService(db),
+        heatmap_scan_service=HeatmapScanService(db),
         maintenance_service=MaintenanceService(db),
         archive_service=ProjectArchiveService(db),
         device_service=device_service,

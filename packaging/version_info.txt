@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 37, 0, 0),
-    prodvers=(1, 37, 0, 0),
+    filevers=(1, 38, 0, 0),
+    prodvers=(1, 38, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', '4Gtest contributors'),
             StringStruct('FileDescription', '4G 射频信号全量采集工具'),
-            StringStruct('FileVersion', '1.37.0.0'),
+            StringStruct('FileVersion', '1.38.0.0'),
             StringStruct('InternalName', '4Gtest'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 4Gtest contributors'),
             StringStruct('OriginalFilename', '4Gtest.exe'),
             StringStruct('ProductName', '4G 射频信号全量采集工具'),
-            StringStruct('ProductVersion', '1.37.0.0')
+            StringStruct('ProductVersion', '1.38.0.0')
           ]
         )
       ]

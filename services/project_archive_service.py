@@ -35,7 +35,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from collector.config import ROOT_DIR
 from db.database import SCHEMA_VERSION, DatabaseManager
@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 
 ARCHIVE_FORMAT = "4Gtest.project"
 ARCHIVE_FORMAT_VERSION = 1
+# v6 包没有 t_heatmap_scan（schema v7 新增）；导入时按空表处理，
+# 这样旧工程包不会因为程序升级而全部失效。
+ARCHIVE_MIN_SCHEMA_VERSION = 6
 ARCHIVE_SUFFIX = ".4gproj"
 MANIFEST_NAME = "manifest.json"
 DATABASE_MEMBER = "data/project.db"
@@ -54,7 +57,7 @@ MAX_ARCHIVE_ENTRIES = 100_000
 MAX_EXTRACTED_BYTES = 8 * 1024 * 1024 * 1024
 MAX_MANIFEST_BYTES = 5 * 1024 * 1024
 
-# 导出工程时必须一并带走的 18 张业务表（视图不复制，新库自带）
+# 导出工程时必须一并带走的 19 张业务表（视图不复制，新库自带）
 PROJECT_TABLES: tuple[str, ...] = (
     "t_project",
     "t_sample_point",
@@ -74,7 +77,11 @@ PROJECT_TABLES: tuple[str, ...] = (
     "t_site_cell",
     "t_cell_neighbor",
     "t_geo_source",
+    "t_heatmap_scan",
 )
+
+# 旧包（schema v6）可能缺少的新表；缺失时按 0 行处理。
+OPTIONAL_PROJECT_TABLES: frozenset[str] = frozenset({"t_heatmap_scan"})
 
 TABLE_PK: dict[str, str] = {
     "t_project": "project_id",
@@ -95,6 +102,7 @@ TABLE_PK: dict[str, str] = {
     "t_site_cell": "site_cell_id",
     "t_cell_neighbor": "neighbor_id",
     "t_geo_source": "geo_id",
+    "t_heatmap_scan": "scan_id",
 }
 
 # 每张表按工程取数的 WHERE 条件（都只有一个 ? 参数：project_id）
@@ -134,6 +142,7 @@ _SCOPE_SQL: dict[str, str] = {
         "site_cell_id IN (SELECT site_cell_id FROM t_site_cell WHERE project_id = ?)"
     ),
     "t_geo_source": "project_id = ?",
+    "t_heatmap_scan": "project_id = ?",
 }
 
 
@@ -165,6 +174,7 @@ _FK_PARENTS: dict[str, dict[str, str]] = {
     "t_site_cell": {"project_id": "t_project"},
     "t_cell_neighbor": {"site_cell_id": "t_site_cell"},
     "t_geo_source": {"project_id": "t_project"},
+    "t_heatmap_scan": {"project_id": "t_project", "map_id": "t_map_layer"},
 }
 
 _COUNT_LABELS: tuple[tuple[str, str], ...] = (
@@ -177,6 +187,7 @@ _COUNT_LABELS: tuple[tuple[str, str], ...] = (
     ("t_site_cell", "工参"),
     ("t_cell_neighbor", "邻区"),
     ("t_geo_source", "地理源"),
+    ("t_heatmap_scan", "扫图"),
     ("t_rf_event", "事件"),
     ("t_lte_serving_cell", "服务小区采样"),
     ("t_lte_neighbor_cell", "邻区采样"),
@@ -213,6 +224,7 @@ _JSON_ID_PARENTS: dict[str, str] = {
     "photo_id": "t_point_photo",
     "site_cell_id": "t_site_cell",
     "geo_id": "t_geo_source",
+    "scan_id": "t_heatmap_scan",
 }
 
 
@@ -328,6 +340,7 @@ class _PreparedPackage:
     missing_files: tuple[str, ...]
     files: dict[str, dict[str, Any]]
     attachments: dict[tuple[str, int], dict[str, Any]]
+    source_tables: frozenset[str] = frozenset()
 
 # ---------------------------------------------------------------------------
 # 服务
@@ -700,6 +713,7 @@ class ProjectArchiveService:
                         table_ids,
                         transform=self._trace_transform(table_ids, warn),
                     )
+                    self._insert_table(conn, package, "t_heatmap_scan", table_ids)
 
                     for table in PROJECT_TABLES:
                         counts[table] = len(table_ids[table])
@@ -740,6 +754,9 @@ class ProjectArchiveService:
         transform: Any | None = None,
     ) -> int:
         """按原主键顺序复制一张表，并记录 old_id -> new_id。"""
+        if table not in package.source_tables:
+            # v6 包没有 v7 新表：保持空表，不阻断导入。
+            return 0
         pk = TABLE_PK[table]
         sql = f"SELECT * FROM {table} WHERE {_SCOPE_SQL[table]} ORDER BY {pk}"
         cursor = package.conn.execute(sql, (int(package.project["project_id"]),))
@@ -957,7 +974,9 @@ class ProjectArchiveService:
             try:
                 conn.execute("PRAGMA query_only = ON")
                 conn.execute("PRAGMA foreign_keys = ON")
-                project, counts = self._verify_source_database(conn, manifest)
+                project, counts, source_tables = self._verify_source_database(
+                    conn, manifest
+                )
                 yield _PreparedPackage(
                     root=root,
                     manifest=manifest,
@@ -968,6 +987,7 @@ class ProjectArchiveService:
                     missing_files=missing,
                     files=files,
                     attachments=attachments,
+                    source_tables=source_tables,
                 )
             finally:
                 conn.close()
@@ -1051,10 +1071,12 @@ class ProjectArchiveService:
             raise ProjectArchiveError(
                 f"工程包格式版本不支持：{manifest.get('format_version')!r}"
             )
-        if int(manifest.get("schema_version") or 0) != SCHEMA_VERSION:
+        schema_version = int(manifest.get("schema_version") or 0)
+        if not ARCHIVE_MIN_SCHEMA_VERSION <= schema_version <= SCHEMA_VERSION:
             raise ProjectArchiveError(
-                f"工程包 schema 版本 {manifest.get('schema_version')!r} "
-                f"与当前程序 schema v{SCHEMA_VERSION} 不一致，请使用同版本软件导入"
+                f"工程包 schema 版本 {manifest.get('schema_version')!r} 暂不支持："
+                f"当前程序可导入 v{ARCHIVE_MIN_SCHEMA_VERSION}~v{SCHEMA_VERSION}"
+                "（v6 旧包会自动把新增扫图表按 0 行处理）"
             )
         database = manifest.get("database")
         if not isinstance(database, dict) or database.get("path") != DATABASE_MEMBER:
@@ -1149,11 +1171,17 @@ class ProjectArchiveService:
 
     def _verify_source_database(
         self, conn: sqlite3.Connection, manifest: dict[str, Any]
-    ) -> tuple[sqlite3.Row, dict[str, int]]:
+    ) -> tuple[sqlite3.Row, dict[str, int], frozenset[str]]:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        if version != SCHEMA_VERSION:
+        if not ARCHIVE_MIN_SCHEMA_VERSION <= version <= SCHEMA_VERSION:
             raise ProjectArchiveError(
-                f"工程包数据库 schema v{version} 与当前程序 schema v{SCHEMA_VERSION} 不一致"
+                f"工程包数据库 schema v{version} 暂不支持："
+                f"当前程序可导入 v{ARCHIVE_MIN_SCHEMA_VERSION}~v{SCHEMA_VERSION}"
+            )
+        manifest_version = int(manifest.get("schema_version") or 0)
+        if manifest_version != version:
+            raise ProjectArchiveError(
+                f"工程包 manifest schema v{manifest_version} 与数据库 v{version} 不一致"
             )
         integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
         if integrity.lower() != "ok":
@@ -1170,12 +1198,18 @@ class ProjectArchiveService:
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
             )
         }
-        missing_tables = [table for table in PROJECT_TABLES if table not in tables]
+        missing_tables = [
+            table
+            for table in PROJECT_TABLES
+            if table not in tables and table not in OPTIONAL_PROJECT_TABLES
+        ]
         if missing_tables:
             raise ProjectArchiveError(
                 "工程包数据库缺少表：" + ", ".join(missing_tables)
             )
         for table in PROJECT_TABLES:
+            if table not in tables:
+                continue
             source_columns = tuple(
                 str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
             )
@@ -1196,18 +1230,19 @@ class ProjectArchiveService:
         if str(project["site_name"] or "") != str(expected_project.get("site_name") or ""):
             raise ProjectArchiveError("工程包数据库与 manifest 的站点名称不一致")
 
-        counts = self._count_rows(conn)
+        counts = self._count_rows(conn, tables)
         expected_counts = manifest.get("counts") or {}
         for table in PROJECT_TABLES:
+            raw_expected = expected_counts.get(table)
             try:
-                expected = int(expected_counts.get(table))
+                expected = 0 if raw_expected is None else int(raw_expected)
             except (TypeError, ValueError) as exc:
                 raise ProjectArchiveError(f"manifest.counts.{table} 非法") from exc
             if expected != counts[table]:
                 raise ProjectArchiveError(
                     f"工程包数据统计不一致：{table} 清单 {expected} 行，实际 {counts[table]} 行"
                 )
-        return project, counts
+        return project, counts, frozenset(tables)
 
     def _target_columns(self, table: str) -> tuple[str, ...]:
         cached = self._column_cache.get(table)
@@ -1220,11 +1255,20 @@ class ProjectArchiveService:
         return cached
 
     @staticmethod
-    def _count_rows(conn: sqlite3.Connection) -> dict[str, int]:
-        return {
-            table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-            for table in PROJECT_TABLES
-        }
+    def _count_rows(
+        conn: sqlite3.Connection,
+        available_tables: Iterable[str] | None = None,
+    ) -> dict[str, int]:
+        available = None if available_tables is None else set(available_tables)
+        counts: dict[str, int] = {}
+        for table in PROJECT_TABLES:
+            if available is not None and table not in available:
+                counts[table] = 0
+                continue
+            counts[table] = int(
+                conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            )
+        return counts
 
     # ------------------------------------------------------------------
     # 文件路径 / 清理

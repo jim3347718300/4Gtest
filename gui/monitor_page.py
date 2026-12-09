@@ -123,6 +123,8 @@ class MonitorPage(QWidget):
         self._floor: str | None = None
         self._point_id: int | None = None
         self._running = False
+        self._paused_for_execution = False
+        self._paused_for_scan = False
         self._busy = False
         self._last_snapshot: LiveSnapshot | None = None
         self._history: deque[LiveSnapshot] = deque(maxlen=self.HISTORY_SIZE)
@@ -544,6 +546,8 @@ class MonitorPage(QWidget):
             return
         self._reset_monitor()
         self._running = True
+        self._paused_for_execution = False
+        self._paused_for_scan = False
         self.live_btn.setText("停止实时监测")
         self.live_btn.setProperty("primary", "false")
         self.live_btn.style().unpolish(self.live_btn)
@@ -558,6 +562,8 @@ class MonitorPage(QWidget):
     def _stop_live(self) -> None:
         self.timer.stop()
         self._running = False
+        self._paused_for_execution = False
+        self._paused_for_scan = False
         self.live_btn.setText("开始实时监测")
         self.live_btn.setProperty("primary", "true")
         self.live_btn.style().unpolish(self.live_btn)
@@ -568,8 +574,58 @@ class MonitorPage(QWidget):
             suffix = f"（最后采样 {self._last_snapshot.captured_at[-8:]}）"
         self.live_status.setText(f"已停止{suffix}")
 
+    def pause_for_execution(self) -> bool:
+        """自动化测试开始时暂停轮询；保持 ``_running``，用户仍可主动停止。"""
+        if not self._running or self._paused_for_execution:
+            return False
+        self._paused_for_execution = True
+        self.timer.stop()
+        self.live_status.setText("测试执行中，实时监测已暂停（结束后自动恢复）")
+        return True
+
+    def resume_after_execution(self) -> bool:
+        """测试结束后恢复；用户若已手动停止，则保持停止。"""
+        if not self._paused_for_execution or not self._running:
+            self._paused_for_execution = False
+            return False
+        self._paused_for_execution = False
+        if self._paused_for_scan:
+            return False
+        self.timer.setInterval(max(500, self.interval_spin.value()))
+        self.timer.start()
+        self.live_status.setText("测试已结束，实时监测已恢复")
+        self._tick()
+        return True
+
+    def pause_for_scan(self) -> bool:
+        """扫图采样开始时暂停轮询，避免两个入口同时抢 adb。"""
+        if not self._running or self._paused_for_execution or self._paused_for_scan:
+            return False
+        self._paused_for_scan = True
+        self.timer.stop()
+        self.live_status.setText("扫图采样中，实时监测已暂停（扫图结束后自动恢复）")
+        return True
+
+    def resume_after_scan(self) -> bool:
+        """扫图结束后恢复；执行中或用户已手动停止时保持停止。"""
+        if not self._paused_for_scan:
+            return False
+        self._paused_for_scan = False
+        if not self._running or self._paused_for_execution:
+            return False
+        self.timer.setInterval(max(500, self.interval_spin.value()))
+        self.timer.start()
+        self.live_status.setText("扫图采样已结束，实时监测已恢复")
+        self._tick()
+        return True
+
     def _tick(self) -> None:
-        if not self._running or self._busy:
+        if (
+            not self._running
+            or self._paused_for_execution
+            or self._paused_for_scan
+            or self._busy
+        ):
             return
         service = self.context.monitor_service
         if service is None:

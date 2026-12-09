@@ -47,6 +47,7 @@ from tests.collector_fixtures import (
     load_fixture,
 )
 from tests.db_base import DatabaseTestCase
+from tests.indoor_fixtures import IndoorFixture
 from tests.map_fixtures import make_png
 
 
@@ -337,22 +338,25 @@ class GuiSmokeTest(DatabaseTestCase):
         self.assertEqual(self.window.stack.currentIndex(), 1)
         self.assertEqual(self.window.current_page_key(), "execution")
         self.window._switch_page("monitor")
-        self.assertEqual(self.window.stack.currentIndex(), 2)
+        self.assertEqual(self.window.stack.currentIndex(), 1)
         self.assertEqual(self.window.current_page_key(), "monitor")
 
     def test_module_navigation_and_shortcuts(self) -> None:
-        """6 个一级模块，页内 Tab 承载轨迹/工参/地理图，并参与工程同步。"""
-        pid = self.create_project("P-NAV6")
+        """5 个一级模块，页内 Tab 承载轨迹/工参/地理图/室内热力图，并参与工程同步。"""
+        pid = self.create_project("P-NAV5")
         self.window._sync_project(pid)
-        self.assertEqual(len(self.window.NAV_ITEMS), 6)
+        self.assertEqual(len(self.window.NAV_ITEMS), 5)
         self.assertEqual(
             [item[0] for item in self.window.NAV_ITEMS],
-            ["工程与点位", "设备与采集", "实时分析", "轨迹与地图", "结果与导出", "工参与资料"],
+            ["工程与点位", "设备与采集", "轨迹与地图", "结果与导出", "工参与资料"],
         )
         for page_key, module_index, page in (
-            ("trace", 3, self.window.trace_page),
-            ("site", 5, self.window.site_cell_page),
-            ("geo", 3, self.window.geo_map_page),
+            ("trace", 2, self.window.trace_page),
+            ("geo", 2, self.window.geo_map_page),
+            ("scan", 2, self.window.scan_page),
+            ("indoor", 2, self.window.indoor_page),
+            ("results", 3, self.window.results_page),
+            ("site", 4, self.window.site_cell_page),
         ):
             self.window._switch_page(page_key)
             self.assertEqual(self.window.stack.currentIndex(), module_index)
@@ -362,11 +366,13 @@ class GuiSmokeTest(DatabaseTestCase):
             self.assertIs(self.window._page_scrolls[page_key], current)
             self.assertEqual(self.window.current_page_key(), page_key)
             self.assertEqual(page._project_id, pid)
-        self.assertTrue(self.window._shortcuts[5].key().toString().endswith("6"))
+        self.assertTrue(self.window._shortcuts[4].key().toString().endswith("5"))
         self.window._switch_module(0)
-        self.assertIn("Ctrl+1~6", self.window.sidebar_hint.text())
+        self.assertIn("Ctrl+1~5", self.window.sidebar_hint.text())
         self.assertEqual(self.window._page_tabs["points"].count(), 2)
-        self.assertEqual(self.window._page_tabs["geo"].count(), 2)
+        self.assertEqual(self.window._page_tabs["geo"].count(), 4)
+        self.assertEqual(self.window._page_tabs["indoor"].count(), 4)
+        self.assertEqual(self.window._page_tabs["monitor"].count(), 3)
 
     def test_window_geometry_fits_1280x672_screen(self) -> None:
         """按 14 寸 1080P / 150% 的 1280x672 可用区域计算启动尺寸。"""
@@ -674,6 +680,25 @@ class GuiSmokeTest(DatabaseTestCase):
         page.refresh_points()
         self.assertEqual(page.point_table.item(0, 4).text(), "已布点")
         self.assertEqual(page.marker_table.item(0, 1).text(), "已布点")
+        self.assertEqual(page.marker_table.columnCount(), 3)
+        self.assertEqual(page.marker_table.horizontalHeaderItem(2).text(), "GPS基点")
+
+        # GPS 基点勾选立即落库，并让旧配准状态失效/重算。
+        from PyQt5.QtCore import Qt
+
+        anchor_item = page.marker_table.item(0, 2)
+        assert anchor_item is not None
+        anchor_item.setCheckState(Qt.Checked)
+        self.app.processEvents()
+        marker_row = self.context.map_service.marker_points(pid)[first_id]
+        self.assertEqual(int(marker_row["gps_anchor"]), 1)
+        self.assertEqual(
+            self.context.indoor_calibration_service.status(result.map_id).anchor_total, 1
+        )
+        anchor_item.setCheckState(Qt.Unchecked)
+        self.app.processEvents()
+        marker_row = self.context.map_service.marker_points(pid)[first_id]
+        self.assertEqual(int(marker_row["gps_anchor"]), 0)
 
         # 标点模式：点击画布落下一个未布点（直接走页面槽函数，不弹对话框）
         page._on_map_clicked(0.8, 0.6)
@@ -687,6 +712,136 @@ class GuiSmokeTest(DatabaseTestCase):
         moved = [row for row in marker if int(row["marker_id"]) == marker_id][0]
         self.assertAlmostEqual(float(moved["x_norm"]), 0.9)
         self.assertAlmostEqual(float(moved["y_norm"]), 0.1)
+
+    def test_indoor_heatmap_page_loads_calibrated_floor(self) -> None:
+        """室内热力图页：配准后显示底图 + 叠加层 + 图层/指标选择。"""
+        fixture = IndoorFixture(self.db, self.project_service, point_count=4)
+        corners = [(10.0, 10.0), (389.0, 10.0), (10.0, 289.0), (389.0, 289.0)]
+        for index, pixel in enumerate(corners):
+            fixture.add_anchor(index, pixel, rsrp=-80.0 - index)
+        fixture.calibration.calibrate(fixture.map_id)
+        fixture.add_scan(
+            (200.0, 150.0),
+            rsrp=-70.0,
+            pci=43,
+            ci=200,
+            enb_id=2000,
+            earfcn=100,
+            band="B1",
+        )
+
+        page = self.window.indoor_page
+        page.set_project(fixture.project_id)
+        self.app.processEvents()
+        self.assertEqual(page.floor_combo.currentData(), "1F")
+        self.assertTrue(page.map_canvas.has_image)
+        self.assertTrue(page.map_canvas.has_overlay)
+        self.assertGreaterEqual(page.layer_combo.count(), 2)
+        self.assertIn("配准", page.calibration_label.text())
+        self.assertIsNotNone(page._data)
+        self.assertIn("点位", page.heatmap_info.text())
+        self.assertTrue(page.include_scan_check.isChecked())
+        self.assertEqual(page._data.scan_sample_count, 1)
+        self.assertGreaterEqual(page.layer_combo.findData("band|B1|100"), 0)
+
+        band_index = page.layer_combo.findData("band|B3|1300")
+        self.assertGreaterEqual(band_index, 0)
+        page.layer_combo.setCurrentIndex(band_index)
+        self.app.processEvents()
+        self.assertIn("B3", page.heatmap_info.text())
+        self.assertTrue(page.export_btn.isEnabled())
+
+        page.include_scan_check.setChecked(False)
+        self.app.processEvents()
+        self.assertEqual(page._data.scan_sample_count, 0)
+        page.include_scan_check.setChecked(True)
+
+    def test_scan_page_loads_calibrated_floor_and_respects_execution(self) -> None:
+        fixture = IndoorFixture(self.db, self.project_service, point_count=4)
+        corners = [(10.0, 10.0), (389.0, 10.0), (10.0, 289.0), (389.0, 289.0)]
+        for index, pixel in enumerate(corners):
+            fixture.add_anchor(index, pixel, rsrp=-80.0 - index)
+        fixture.calibration.calibrate(fixture.map_id)
+        fixture.add_scan((200.0, 150.0), rsrp=-70.0)
+        fixture.add_scan((220.0, 170.0), rsrp=-72.0)
+
+        page = self.window.scan_page
+        page.set_project(fixture.project_id)
+        self.app.processEvents()
+        self.assertEqual(page.floor_combo.currentData(), "1F")
+        self.assertTrue(page.map_canvas.has_image)
+        self.assertTrue(page.map_canvas.has_path)
+        self.assertIsNotNone(page._target)
+        self.assertTrue(page.start_btn.isEnabled())
+        self.assertIn("2 条", page.stats_label.text())
+
+        page.set_execution_running(True)
+        self.assertFalse(page.start_btn.isEnabled())
+        page.set_execution_running(False)
+        self.assertTrue(page.start_btn.isEnabled())
+
+        monitor = self.window.monitor_page
+        monitor._running = True
+        monitor.timer.start()
+        with patch.object(monitor, "_tick", return_value=None):
+            self.window._on_scan_state(True)
+            self.assertTrue(monitor._paused_for_scan)
+            self.assertFalse(monitor.timer.isActive())
+            self.window._on_scan_state(False)
+            self.assertTrue(monitor.timer.isActive())
+        monitor._stop_live()
+
+    def test_execution_stops_running_scan(self) -> None:
+        fixture = IndoorFixture(self.db, self.project_service, point_count=4)
+        corners = [(10.0, 10.0), (389.0, 10.0), (10.0, 289.0), (389.0, 289.0)]
+        for index, pixel in enumerate(corners):
+            fixture.add_anchor(index, pixel)
+        fixture.calibration.calibrate(fixture.map_id)
+        page = self.window.scan_page
+        page.set_project(fixture.project_id)
+        self.app.processEvents()
+        self.assertTrue(page.start_btn.isEnabled())
+
+        monitor = self.window.monitor_page
+        monitor._running = True
+        monitor.timer.start()
+        page._running = True
+        page.timer.start()
+        with patch.object(monitor, "_tick", return_value=None):
+            self.window._on_run_state(True, "开始执行")
+        self.assertFalse(page._running)
+        self.assertFalse(page.timer.isActive())
+        self.assertFalse(page.start_btn.isEnabled())
+        with patch.object(monitor, "_tick", return_value=None):
+            self.window._on_run_state(False, "执行结束")
+        self.assertTrue(page.start_btn.isEnabled())
+        monitor._stop_live()
+
+    def test_execution_pauses_and_resumes_monitor_only_if_still_running(self) -> None:
+        monitor = self.window.monitor_page
+        monitor._running = True
+        monitor.timer.start()
+        self.window._on_run_state(True, "开始执行")
+        self.assertTrue(monitor._paused_for_execution)
+        self.assertTrue(monitor._running)
+        self.assertFalse(monitor.timer.isActive())
+
+        # 用户在执行期间主动停止：执行结束后不得自动恢复。
+        monitor._stop_live()
+        self.window._on_run_state(False, "执行结束")
+        self.assertFalse(monitor._running)
+        self.assertFalse(monitor.timer.isActive())
+        self.assertFalse(monitor._paused_for_execution)
+
+        # 正常情况：执行结束自动恢复。
+        monitor._running = True
+        monitor.timer.start()
+        self.window._on_run_state(True, "开始执行")
+        with patch.object(monitor, "_tick", return_value=None):
+            self.window._on_run_state(False, "执行结束")
+        self.assertTrue(monitor._running)
+        self.assertFalse(monitor._paused_for_execution)
+        monitor._stop_live()
 
     def test_execution_and_device_settings_saved(self) -> None:
         page = self.window.execution_page
@@ -759,13 +914,13 @@ class GuiSmokeTest(DatabaseTestCase):
         self.assertEqual(self.window.monitor_page._project_id, pid)
         self.assertEqual(self.window.results_page.project_combo.currentData(), pid)
         self.window._switch_page("results")
-        self.assertEqual(self.window.stack.currentIndex(), 4)
+        self.assertEqual(self.window.stack.currentIndex(), 3)
         self.assertEqual(self.window.results_page.point_table.rowCount(), 12)
         self.assertEqual(self.window.results_page.voice_table.rowCount(), 1)
         self.assertIn("P-004", self.window.results_page.summary_label.text())
         self.assertTrue(self.window.results_page.export_center_btn.isEnabled())
-        self.assertEqual(len(self.window.NAV_ITEMS), 6)
-        self.assertEqual(len(self.window._shortcuts), 11)
+        self.assertEqual(len(self.window.NAV_ITEMS), 5)
+        self.assertEqual(len(self.window._shortcuts), 10)
 
     def test_project_archive_buttons_export_and_import(self) -> None:
         """工程页：导出工程包 + 预览对话框 + 后台导入（不真正弹系统对话框）。"""

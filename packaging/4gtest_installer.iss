@@ -1,6 +1,6 @@
-﻿; 4Gtest 1.37 Inno Setup 6 安装脚本
+﻿; 4Gtest 1.38 Inno Setup 6 安装脚本
 ; 编译：
-;   ISCC.exe /DAppVersion=1.37 /DAppVersion4=1.37.0.0 packaging\4gtest_installer.iss
+;   ISCC.exe /DAppVersion=1.38 /DAppVersion4=1.38.0.0 packaging\4gtest_installer.iss
 ; 说明：
 ;   * 按当前用户安装，不请求管理员权限；
 ;   * 只替换程序文件，不打包数据库/日志/照片/gui.ini；
@@ -9,10 +9,10 @@
 #define AppName "4G 射频信号全量采集工具"
 #define AppShortName "4Gtest"
 #ifndef AppVersion
-  #define AppVersion "1.37"
+  #define AppVersion "1.38"
 #endif
 #ifndef AppVersion4
-  #define AppVersion4 "1.37.0.0"
+  #define AppVersion4 "1.38.0.0"
 #endif
 #define AppPublisher "4Gtest contributors"
 #define AppCopyright "Copyright (C) 2026 4Gtest contributors"

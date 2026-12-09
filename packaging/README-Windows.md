@@ -1,4 +1,4 @@
-# 4Gtest 1.37 Windows 安装与使用说明
+# 4Gtest 1.38 Windows 安装与使用说明
 
 ## 1. 系统要求
 
@@ -10,7 +10,7 @@
 
 ## 2. 安装
 
-1. 双击 `4Gtest-Setup-1.37.exe`。
+1. 双击 `4Gtest-Setup-1.38.exe`。
 2. 阅读并接受《最终用户许可协议》（EULA）。
 3. 安装程序默认按“当前用户”安装到：
 
@@ -27,7 +27,7 @@
 ## 3. 首次启动
 
 - 程序会在 `4Gtest.exe` 同目录创建：
-  - `survey_data.db`：空数据库（schema v5）
+  - `survey_data.db`：空数据库（schema v7）
   - `logs\`：GUI / 采集日志
   - `photos\`：点位四周照片（使用拍照功能时）
   - `gui.ini`：窗口状态、手机号、导出路径等本机配置

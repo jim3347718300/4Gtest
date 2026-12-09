@@ -157,6 +157,7 @@ class PointPage(QWidget):
         self._map_markers: dict[int, dict[str, object]] = {}
         self._map_points: list[sqlite3.Row] = []
         self._map_selected_marker: int | None = None
+        self._filling_marker_table = False
         self._build_ui()
         self._fill_template_table()
         self._fill_floor_table()
@@ -439,15 +440,16 @@ class PointPage(QWidget):
         split.addWidget(map_card)
 
         marker_card = Card("点位布点", "选中一行后点「定位标记」；拖标记可微调位置")
-        self.marker_table = QTableWidget(0, 2)
+        self.marker_table = QTableWidget(0, 3)
         self.marker_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.marker_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.marker_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.marker_table.setAlternatingRowColors(True)
         self.marker_table.verticalHeader().setVisible(False)
-        set_table_columns(self.marker_table, ["点位名称", "布点"], [170, 70])
+        set_table_columns(self.marker_table, ["点位名称", "布点", "GPS基点"], [170, 70, 82])
         self.marker_table.itemDoubleClicked.connect(self._locate_marker_row)
         self.marker_table.itemSelectionChanged.connect(self._on_marker_row_changed)
+        self.marker_table.itemChanged.connect(self._on_marker_check_changed)
         marker_card.add(self.marker_table)
 
         marker_row = QHBoxLayout()
@@ -460,6 +462,20 @@ class PointPage(QWidget):
         marker_row.addWidget(self.map_remove_marker_btn)
         marker_row.addStretch(1)
         marker_card.add_layout(marker_row)
+
+        calibration_row = QHBoxLayout()
+        calibration_row.setSpacing(6)
+        self.calibration_label = QLabel("配准状态：—")
+        self.calibration_label.setObjectName("cardHint")
+        self.calibration_label.setWordWrap(True)
+        self.calibration_btn = make_button(
+            "重新计算室内配准",
+            tooltip="至少勾选 3 个靠窗 GPS 基点；推荐 4~6 个且分布在不同方向",
+        )
+        self.calibration_btn.clicked.connect(self._recalculate_calibration)
+        calibration_row.addWidget(self.calibration_label, 1)
+        calibration_row.addWidget(self.calibration_btn)
+        marker_card.add_layout(calibration_row)
         split.addWidget(marker_card)
         split.setSizes([780, 300])
         layout.addWidget(split, 1)
@@ -572,6 +588,7 @@ class PointPage(QWidget):
         self._map_selected_marker = None
         self.marker_table.setRowCount(0)
         self.map_canvas.set_map(None)
+        self._update_calibration_label()
         project_id = self._project_id
         floor = self.map_floor_combo.currentData()
         if project_id is None or not floor:
@@ -590,6 +607,7 @@ class PointPage(QWidget):
                 )
                 self._update_map_progress()
                 self._update_map_buttons()
+                self._update_calibration_label()
                 return
             self._map_id = int(layer["map_id"])
             payload = self.context.map_service.load_map_image(self._map_id)
@@ -600,6 +618,7 @@ class PointPage(QWidget):
                     "point_id": int(row["point_id"]),
                     "x_norm": float(row["x_norm"]),
                     "y_norm": float(row["y_norm"]),
+                    "gps_anchor": int(row["gps_anchor"] or 0),
                 }
                 for row in self.context.map_service.markers(self._map_id)
             }
@@ -613,6 +632,7 @@ class PointPage(QWidget):
         self._fill_marker_table()
         self._update_map_progress()
         self._update_map_buttons()
+        self._update_calibration_label()
         pages = (
             f"第 {payload.source_page}/{payload.page_count} 页 · "
             if payload.page_count > 1
@@ -640,10 +660,16 @@ class PointPage(QWidget):
                     x_norm=float(marker["x_norm"]),
                     y_norm=float(marker["y_norm"]),
                     color=_STATUS_COLORS.get(status, "#2563eb"),
+                    is_anchor=bool(int(marker.get("gps_anchor") or 0)),
                     tooltip=(
                         f"{row['floor']} {row['point_name']}\n"
                         f"状态：{label_of(POINT_STATUS, status, status)}\n"
-                        "拖动标记可调整位置"
+                        + (
+                            "GPS 基点：是（配准控制点）\n"
+                            if int(marker.get("gps_anchor") or 0)
+                            else ""
+                        )
+                        + "拖动标记可调整位置"
                     ),
                 )
             )
@@ -651,15 +677,108 @@ class PointPage(QWidget):
 
     def _fill_marker_table(self) -> None:
         self._map_selected_marker = None
-        self.marker_table.setRowCount(len(self._map_points))
-        for row_index, row in enumerate(self._map_points):
-            marker = self._map_markers.get(int(row["point_id"]))
-            name_item = QTableWidgetItem(str(row["point_name"]))
-            name_item.setData(Qt.UserRole, int(row["point_id"]))
-            state_item = QTableWidgetItem("已布点" if marker is not None else "未布点")
-            state_item.setForeground(QColor("#15803d" if marker is not None else "#b91c1c"))
-            self.marker_table.setItem(row_index, 0, name_item)
-            self.marker_table.setItem(row_index, 1, state_item)
+        self._filling_marker_table = True
+        try:
+            self.marker_table.setRowCount(len(self._map_points))
+            for row_index, row in enumerate(self._map_points):
+                point_id = int(row["point_id"])
+                marker = self._map_markers.get(point_id)
+                name_item = QTableWidgetItem(str(row["point_name"]))
+                name_item.setData(Qt.UserRole, point_id)
+                state_item = QTableWidgetItem("已布点" if marker is not None else "未布点")
+                state_item.setForeground(QColor("#15803d" if marker is not None else "#b91c1c"))
+                anchor_item = QTableWidgetItem()
+                anchor_item.setData(Qt.UserRole, point_id)
+                if marker is None:
+                    anchor_item.setText("—")
+                    anchor_item.setFlags(Qt.ItemIsEnabled)
+                    anchor_item.setForeground(QColor("#9ca3af"))
+                    anchor_item.setToolTip("先在图上布点，才能设为 GPS 基点")
+                else:
+                    anchor_item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                    anchor_item.setCheckState(
+                        Qt.Checked if int(marker.get("gps_anchor") or 0) else Qt.Unchecked
+                    )
+                    anchor_item.setToolTip(
+                        "靠窗 GPS 基点：勾选后参与室内相似变换配准（至少 3 个）"
+                    )
+                self.marker_table.setItem(row_index, 0, name_item)
+                self.marker_table.setItem(row_index, 1, state_item)
+                self.marker_table.setItem(row_index, 2, anchor_item)
+        finally:
+            self._filling_marker_table = False
+
+    def _on_marker_check_changed(self, item: QTableWidgetItem) -> None:
+        if self._filling_marker_table or item.column() != 2:
+            return
+        point_id = item.data(Qt.UserRole)
+        marker = self._map_markers.get(int(point_id)) if point_id is not None else None
+        if marker is None:
+            return
+        target = item.checkState() == Qt.Checked
+        try:
+            actual = self.context.indoor_calibration_service.set_anchor_flag(
+                int(marker["marker_id"]), target
+            )
+        except Exception as exc:  # noqa: BLE001
+            show_error(self, "GPS 基点", exc)
+            self._fill_marker_table()
+            self._update_calibration_label()
+            return
+        marker["gps_anchor"] = 1 if actual else 0
+        self._draw_markers()
+        self._update_calibration_label()
+        self.notify.emit(
+            f"{'已设为' if actual else '已取消'} GPS 基点：{self._point_name(point_id)}"
+        )
+
+    def _point_name(self, point_id: object) -> str:
+        for row in self._map_points:
+            if int(row["point_id"]) == int(point_id):
+                return str(row["point_name"])
+        return f"点位 #{point_id}"
+
+    def _update_calibration_label(self) -> None:
+        if self._map_id is None:
+            self.calibration_label.setText("配准状态：请先导入平面图")
+            self.calibration_label.setStyleSheet("")
+            return
+        try:
+            report = self.context.indoor_calibration_service.status(self._map_id)
+        except Exception as exc:  # noqa: BLE001 - 仅状态显示
+            self.calibration_label.setText(f"配准状态：读取失败（{exc}）")
+            self.calibration_label.setStyleSheet("color:#b91c1c;")
+            return
+        colors = {
+            "excellent": "#15803d",
+            "good": "#0f766e",
+            "usable": "#b45309",
+            "low": "#b91c1c",
+            "none": "#6b7280",
+        }
+        self.calibration_label.setText("配准状态：" + report.summary())
+        self.calibration_label.setStyleSheet(
+            f"color:{colors.get(report.rank, '#6b7280')};"
+        )
+
+    def _recalculate_calibration(self) -> None:
+        if self._map_id is None:
+            show_error(self, "室内配准", "请先导入平面图")
+            return
+        try:
+            report = self.context.indoor_calibration_service.calibrate(self._map_id)
+        except Exception as exc:  # noqa: BLE001
+            show_error(self, "室内配准", exc)
+            self._update_calibration_label()
+            return
+        self._update_calibration_label()
+        if report.skipped:
+            self.notify.emit(
+                f"室内配准完成；{len(report.skipped)} 个基点因没有 GPS 被跳过"
+            )
+        else:
+            self.notify.emit(report.summary())
+        self._load_floor_map()
 
     def _update_map_progress(self) -> None:
         total = len(self._map_points)
@@ -696,6 +815,7 @@ class PointPage(QWidget):
         marker = self._marker_for_row(self.marker_table.currentRow())
         self.map_locate_btn.setEnabled(marker is not None)
         self.map_remove_marker_btn.setEnabled(marker is not None)
+        self.calibration_btn.setEnabled(has_map)
 
     # ------------------------------------------------------------------
     # 地图布点：导入 / 更换 / 删除
@@ -870,6 +990,7 @@ class PointPage(QWidget):
             "point_id": point_id,
             "x_norm": float(x_norm),
             "y_norm": float(y_norm),
+            "gps_anchor": 0,
         }
         self._draw_markers()
         self._fill_marker_table()
@@ -904,6 +1025,7 @@ class PointPage(QWidget):
                 marker["x_norm"] = float(x_norm)
                 marker["y_norm"] = float(y_norm)
                 break
+        self._update_calibration_label()
         self.notify.emit("点位标记位置已更新")
 
     def _on_marker_row_changed(self) -> None:
@@ -951,6 +1073,7 @@ class PointPage(QWidget):
         self._fill_marker_table()
         self._update_map_progress()
         self._update_map_buttons()
+        self._update_calibration_label()
         self.refresh_points()
         self.notify.emit("点位标记已删除")
 

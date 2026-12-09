@@ -1,4 +1,4 @@
-"""schema 迁移测试：老库（v1）自动升级到 v5、升级前备份、新库/升级库结构一致。"""
+"""schema 迁移测试：老库（v1/v4/v6）自动升级到 v7、升级前备份、新库/升级库结构一致。"""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ _V5_TABLES = (
     "t_geo_source",
 )
 _V5_VIEWS = ("v_trace_session_summary", "v_site_cell_detail")
+_V7_TABLES = ("t_heatmap_scan",)
 
 
 _V4_RF_EVENT_DDL = """
@@ -131,19 +132,22 @@ class MapMigrationTest(unittest.TestCase):
         db = DatabaseManager(self.path).init()
         self.addCleanup(db.close_all)
 
-        self.assertEqual(SCHEMA_VERSION, 5)
-        self.assertEqual(db.schema_version, 5)
+        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(db.schema_version, 7)
         self.assertTrue(set(_NEW_TABLES) <= set(db.table_names()))
         self.assertTrue(set(_V3_TABLES) <= set(db.table_names()))
         self.assertTrue(set(_V4_TABLES) <= set(db.table_names()))
         self.assertTrue(set(_V5_TABLES) <= set(db.table_names()))
+        self.assertTrue(set(_V7_TABLES) <= set(db.table_names()))
         self.assertIn("t_rf_event", db.table_names())
         for view in ("v_map_marker_detail", "v_point_gnss", "v_point_photo", *_V5_VIEWS):
             self.assertIn(view, db.view_names())
         self.assertEqual(db.query_scalar("SELECT site_name FROM t_project"), "老站点")
         self.assertEqual(db.query_scalar("SELECT COUNT(*) FROM t_sample_point"), 1)
+        marker_columns = [str(row["name"]) for row in db.query_all("PRAGMA table_info(t_point_marker)")]
+        self.assertEqual(marker_columns[-1], "gps_anchor")
 
-        backups = sorted(self.dir.glob("survey_data.db.before-v5-*"))
+        backups = sorted(self.dir.glob("survey_data.db.before-v7-*"))
         self.assertEqual(len(backups), 1, f"升级前应保留一份备份：{backups}")
         conn = sqlite3.connect(str(backups[0]))
         try:
@@ -159,14 +163,14 @@ class MapMigrationTest(unittest.TestCase):
         db = DatabaseManager(self.path).init()
         self.addCleanup(db.close_all)
         db.init()
-        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v5-*"))), 1)
+        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v7-*"))), 1)
 
     def test_upgrade_v4_alters_existing_rf_event(self) -> None:
         _create_v4_db_with_event(self.path)
         db = DatabaseManager(self.path).init()
         self.addCleanup(db.close_all)
 
-        self.assertEqual(db.schema_version, 5)
+        self.assertEqual(db.schema_version, 7)
         columns = [str(row["name"]) for row in db.query_all("PRAGMA table_info(t_rf_event)")]
         self.assertEqual(columns[-1], "session_id")
         event = db.query_one("SELECT * FROM t_rf_event")
@@ -183,7 +187,7 @@ class MapMigrationTest(unittest.TestCase):
         self.assertEqual(fks[0]["table"], "t_test_session")
         self.assertEqual(str(fks[0]["on_delete"]).upper(), "SET NULL")
         self.assertEqual(str(fks[0]["on_update"]).upper(), "CASCADE")
-        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v5-*"))), 1)
+        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v7-*"))), 1)
 
     def test_fresh_and_upgraded_schema_are_identical(self) -> None:
         _create_v1_db(self.path)
@@ -192,7 +196,14 @@ class MapMigrationTest(unittest.TestCase):
         fresh = DatabaseManager(self.dir / "fresh.db").init()
         self.addCleanup(fresh.close_all)
 
-        for table in _NEW_TABLES + _V3_TABLES + _V4_TABLES + _V5_TABLES + ("t_rf_event",):
+        for table in (
+            _NEW_TABLES
+            + _V3_TABLES
+            + _V4_TABLES
+            + _V5_TABLES
+            + _V7_TABLES
+            + ("t_rf_event",)
+        ):
             self.assertEqual(
                 self._columns(fresh, table), self._columns(upgraded, table), table
             )
@@ -258,6 +269,8 @@ class MapMigrationTest(unittest.TestCase):
         self.assertIn(3, migrations.STEPS)
         self.assertIn(4, migrations.STEPS)
         self.assertIn(5, migrations.STEPS)
+        self.assertIn(6, migrations.STEPS)
+        self.assertIn(7, migrations.STEPS)
         joined_v2 = " ".join(migrations.STEPS[2]).lower()
         for table in _NEW_TABLES:
             self.assertIn(f"create table if not exists {table}", joined_v2)
@@ -282,6 +295,42 @@ class MapMigrationTest(unittest.TestCase):
         self.assertIn("idx_event_session", joined_v5)
         for view in _V5_VIEWS:
             self.assertIn(f"create view if not exists {view}", joined_v5)
+
+        joined_v6 = " ".join(migrations.STEPS[6]).lower()
+        self.assertIn("add column gps_anchor", joined_v6)
+        self.assertIn("drop view if exists v_map_marker_detail", joined_v6)
+        self.assertIn("create view if not exists v_map_marker_detail", joined_v6)
+
+        joined_v7 = " ".join(migrations.STEPS[7]).lower()
+        self.assertIn("create table if not exists t_heatmap_scan", joined_v7)
+        self.assertIn("idx_heatmap_scan_map_time", joined_v7)
+        self.assertIn("idx_heatmap_scan_project_time", joined_v7)
+
+    def test_upgrade_v6_adds_heatmap_scan_without_touching_points(self) -> None:
+        _create_v1_db(self.path)
+        conn = sqlite3.connect(str(self.path))
+        try:
+            for target in (2, 3, 4, 5, 6):
+                migrations.apply_step(conn, target)
+            conn.execute(
+                "INSERT INTO t_map_layer "
+                "(project_id, floor, layer_name, image_width, image_height) "
+                "VALUES (1, '1F', '平面图', 100, 80)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        db = DatabaseManager(self.path).init()
+        self.addCleanup(db.close_all)
+        self.assertEqual(db.schema_version, 7)
+        self.assertIn("t_heatmap_scan", db.table_names())
+        self.assertEqual(int(db.query_scalar("SELECT COUNT(*) FROM t_sample_point")), 1)
+        self.assertEqual(int(db.query_scalar("SELECT COUNT(*) FROM t_map_layer")), 1)
+        self.assertEqual(
+            int(db.query_scalar("SELECT COUNT(*) FROM t_heatmap_scan")), 0
+        )
+        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v7-*"))), 1)
 
 
 if __name__ == "__main__":  # pragma: no cover

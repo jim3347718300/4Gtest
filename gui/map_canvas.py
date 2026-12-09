@@ -13,10 +13,21 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PyQt5.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PyQt5.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
+    QGraphicsPathItem,
     QGraphicsPixmapItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
@@ -40,6 +51,7 @@ class MarkerVisual:
     y_norm: float
     color: str = "#2563eb"
     tooltip: str = ""
+    is_anchor: bool = False
 
 
 class MarkerItem(QGraphicsEllipseItem):
@@ -49,7 +61,11 @@ class MarkerItem(QGraphicsEllipseItem):
         super().__init__(-radius, -radius, radius * 2, radius * 2)
         self.marker_id = int(visual.marker_id)
         self.setBrush(QBrush(QColor(visual.color)))
-        self.setPen(QPen(QColor("#ffffff"), 2.0))
+        self.setPen(
+            QPen(QColor("#f59e0b"), 3.0)
+            if visual.is_anchor
+            else QPen(QColor("#ffffff"), 2.0)
+        )
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
@@ -98,6 +114,8 @@ class MapCanvas(QGraphicsView):
 
         self._image_item: QGraphicsPixmapItem | None = None
         self._image_rect = QRectF()
+        self._overlay_item: QGraphicsPixmapItem | None = None
+        self._path_item: QGraphicsPathItem | None = None
         self._marker_items: dict[int, MarkerItem] = {}
         self._place_mode = False
         self._edit_mode = True
@@ -126,6 +144,14 @@ class MapCanvas(QGraphicsView):
         return QRectF(self._image_rect)
 
     @property
+    def has_overlay(self) -> bool:
+        return self._overlay_item is not None
+
+    @property
+    def has_path(self) -> bool:
+        return self._path_item is not None
+
+    @property
     def selected_marker_id(self) -> int | None:
         """当前选中的标记（页面用来确认「列表选中」和「图上高亮」是否一致）。"""
         for marker_id, item in self._marker_items.items():
@@ -140,6 +166,8 @@ class MapCanvas(QGraphicsView):
         """设置底图；传 None 表示清空。"""
         self._marker_items.clear()
         self._pressed_marker = None
+        self.clear_overlay()
+        self.clear_path()
         self._scene.clear()
         self._image_item = None
         self._image_rect = QRectF()
@@ -154,6 +182,70 @@ class MapCanvas(QGraphicsView):
         self._image_rect = QRectF(0, 0, pixmap.width(), pixmap.height())
         self._scene.setSceneRect(self._image_rect)
         self.fit_to_window()
+
+    # ------------------------------------------------------------------
+    # 热力图叠加 / 轨迹路径
+    # ------------------------------------------------------------------
+    def set_overlay(self, image: QImage | None, *, opacity: float = 1.0) -> None:
+        """设置透明热力图叠加层（z=1，点位标记仍在最上层）。"""
+        self.clear_overlay()
+        if image is None or image.isNull() or not self.has_image:
+            return
+        item = QGraphicsPixmapItem(QPixmap.fromImage(image))
+        item.setZValue(1)
+        item.setTransformationMode(Qt.SmoothTransformation)
+        item.setOpacity(max(0.0, min(float(opacity), 1.0)))
+        rect = self._image_rect
+        if image.width() > 0 and image.height() > 0 and not rect.isEmpty():
+            item.setTransform(
+                QTransform().scale(
+                    rect.width() / image.width(),
+                    rect.height() / image.height(),
+                )
+            )
+        self._scene.addItem(item)
+        self._overlay_item = item
+
+    def clear_overlay(self) -> None:
+        if self._overlay_item is not None:
+            if self._overlay_item.scene() is not None:
+                self._scene.removeItem(self._overlay_item)
+            self._overlay_item = None
+
+    def set_overlay_opacity(self, opacity: float) -> None:
+        if self._overlay_item is not None:
+            self._overlay_item.setOpacity(max(0.0, min(float(opacity), 1.0)))
+
+    def set_path(
+        self,
+        points: Iterable[tuple[float, float]],
+        *,
+        color: str = "#0f766e",
+        width: float = 2.0,
+    ) -> None:
+        """按归一化坐标画一条轨迹折线（z=2）。"""
+        self.clear_path()
+        if not self.has_image:
+            return
+        values = list(points)
+        if len(values) < 2:
+            return
+        path = QPainterPath()
+        first = self.to_scene(*values[0])
+        path.moveTo(first)
+        for x_norm, y_norm in values[1:]:
+            path.lineTo(self.to_scene(x_norm, y_norm))
+        item = QGraphicsPathItem(path)
+        item.setZValue(2)
+        item.setPen(QPen(QColor(color), float(width), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        self._scene.addItem(item)
+        self._path_item = item
+
+    def clear_path(self) -> None:
+        if self._path_item is not None:
+            if self._path_item.scene() is not None:
+                self._scene.removeItem(self._path_item)
+            self._path_item = None
 
     def fit_to_window(self) -> None:
         if self._image_rect.isEmpty():

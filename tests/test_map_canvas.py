@@ -83,6 +83,21 @@ class MapCanvasTest(unittest.TestCase):
         self.assertAlmostEqual(received[0][0], 0.5)
         self.assertAlmostEqual(received[0][1], 0.5)
 
+    def test_overlay_and_path_layers(self) -> None:
+        overlay = QImage(400, 200, QImage.Format_ARGB32)
+        overlay.fill(QColor(255, 0, 0, 120))
+        self.canvas.set_overlay(overlay, opacity=0.8)
+        self.assertTrue(self.canvas.has_overlay)
+        self.canvas.set_overlay_opacity(0.4)
+        self.canvas.set_path([(0.1, 0.1), (0.5, 0.5), (0.9, 0.2)])
+        self.assertTrue(self.canvas.has_path)
+        self.canvas.set_markers([MarkerVisual(1, "窗口", 0.5, 0.5)])
+        self.assertEqual(self.canvas.marker_count, 1)
+        # 标记 z=10，热力图 z=1，路径 z=2；清空底图时临时层一并清理。
+        self.canvas.set_map(None)
+        self.assertFalse(self.canvas.has_overlay)
+        self.assertFalse(self.canvas.has_path)
+
     def test_clear_map(self) -> None:
         self.canvas.set_map(None)
         self.assertFalse(self.canvas.has_image)

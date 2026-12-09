@@ -142,3 +142,36 @@ class MapLayerDAO(BaseDAO):
         fields = {key: value for key, value in data.items() if key in self._column_set}
         fields.pop("map_id", None)
         return self.update_meta(int(map_id), **fields)
+
+    # ------------------------------------------------------------------
+    # 室内配准（t_map_layer.transform + scale_factor / geo_bounds）
+    # ------------------------------------------------------------------
+    def set_georeference(
+        self,
+        map_id: int,
+        *,
+        srid: int | None,
+        geo_bounds: str | None,
+        transform: str | None,
+        scale_factor: float | None,
+        scale_unit: str | None,
+    ) -> int:
+        """写入（或清空）地理配准字段；传 None 即失效旧矩阵。"""
+        return self.update_meta(
+            int(map_id),
+            srid=srid,
+            geo_bounds=geo_bounds,
+            transform=transform,
+            scale_factor=scale_factor,
+            scale_unit=scale_unit,
+        )
+
+    def clear_georeference(self, map_id: int) -> int:
+        return self.update_meta(
+            int(map_id),
+            srid=None,
+            geo_bounds=None,
+            transform=None,
+            scale_factor=None,
+            scale_unit=None,
+        )

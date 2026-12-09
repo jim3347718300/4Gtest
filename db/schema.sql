@@ -1,8 +1,8 @@
 -- =====================================================================
 -- 4G 射频信号全量采集工具 —— SQLite 数据库初始化脚本
 -- 数据库文件：survey_data.db（随软件目录存放）
--- schema 版本：5（由 database.py 写入 PRAGMA user_version；
---               v1~v4 老库由 db/migrations.py 在启动时自动升级并保留备份）
+-- schema 版本：7（由 database.py 写入 PRAGMA user_version；
+--               v1~v6 老库由 db/migrations.py 在启动时自动升级并保留备份）
 --
 -- 设计约定：
 --   * 枚举类字段一律存英文码（见 db/models.py 的中英映射），中文只在 UI/导出层出现
@@ -288,9 +288,9 @@ GROUP BY pj.project_id;
 -- 摆到对应位置，方便选点、看图核对覆盖。坐标一律用归一化值 0~1
 -- （换成像素/缩放都不影响已有标记）。
 --
--- 第一版渲染范围：图片（PNG/JPEG/BMP/TIFF）+ PDF 由 GUI 转成 PNG 后入库；
+-- 渲染范围：图片（PNG/JPEG/BMP/TIFF）+ PDF 由 GUI 转成 PNG 后入库；
 -- DXF/DWG 只预留 source_format 取值与 MapService 接口，不做渲染。
--- 地理配准（srid/geo_bounds/transform、t_map_anchor）同样只预留表结构。
+-- v6 起 srid/geo_bounds/transform、t_map_anchor 用于室内 GPS 基点相似变换配准。
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -350,6 +350,7 @@ CREATE TABLE IF NOT EXISTS t_point_marker (
     note        TEXT,
     create_time TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
     update_time TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    gps_anchor  INTEGER NOT NULL DEFAULT 0 CHECK (gps_anchor IN (0,1)),    -- v6：靠窗 GPS 配准基点
     FOREIGN KEY (map_id) REFERENCES t_map_layer(map_id)
         ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (point_id) REFERENCES t_sample_point(point_id)
@@ -361,7 +362,7 @@ CREATE INDEX IF NOT EXISTS idx_marker_map   ON t_point_marker(map_id);
 CREATE INDEX IF NOT EXISTS idx_marker_point ON t_point_marker(point_id);
 
 -- ---------------------------------------------------------------------
--- 8.3 t_map_anchor 配准控制点（预留：第一版只落表，不做仿射换算）
+-- 8.3 t_map_anchor 配准控制点快照（v6：每次重算后整体重写）
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS t_map_anchor (
     anchor_id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -392,6 +393,7 @@ SELECT
     m.x_norm,
     m.y_norm,
     m.note,
+    m.gps_anchor,
     m.update_time          AS marker_update_time,
     l.project_id,
     l.floor                AS map_floor,
@@ -755,4 +757,60 @@ LEFT JOIN (
       FROM t_cell_neighbor
      GROUP BY site_cell_id
 ) n ON n.site_cell_id = c.site_cell_id;
+
+
+-- =====================================================================
+-- 12. 室内扫图采样（schema v7 新增）
+--
+-- 现场需求：室内没有固定点位可测的区域，沿路线边走边采；样本只用于
+-- 生成相对热力图，不生成伪点位、不写逐样本轨迹，也不参与点位统计。
+--
+-- 口径约定：
+--   * 每一行必须带有效 GPS（经纬度 NOT NULL），否则采集服务不落库；
+--   * 只写本表；t_sample_point / t_sample_trace / t_lte_serving_cell 均不增加行；
+--   * 删除平面图或工程时级联删除扫图样本；
+--   * 热力图按 map_id 读取本表，用图层配准矩阵把 GPS 换算成平面图归一化坐标。
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 12.1 t_heatmap_scan GPS 扫图样本（与平面图 1:N）
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_heatmap_scan (
+    scan_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     INTEGER NOT NULL,
+    map_id         INTEGER NOT NULL,
+    sample_time    TEXT    NOT NULL,                                        -- 采样时刻
+    source         TEXT    NOT NULL DEFAULT 'adb',                          -- 采集通道
+    rsrp           REAL,
+    rsrq           REAL,
+    sinr           REAL,
+    rssi           REAL,
+    level          INTEGER,
+    pci            INTEGER CHECK (pci IS NULL OR pci BETWEEN 0 AND 503),
+    ci             INTEGER,
+    enb_id         INTEGER,
+    tac            INTEGER,
+    earfcn         INTEGER,
+    band           TEXT,
+    bandwidth      REAL,
+    latitude       REAL    NOT NULL CHECK (latitude  BETWEEN -90  AND 90),
+    longitude      REAL    NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+    altitude       REAL,
+    speed          REAL,
+    bearing        REAL    CHECK (bearing IS NULL OR bearing BETWEEN 0 AND 360),
+    accuracy_h     REAL,
+    accuracy_v     REAL,
+    neighbors_json TEXT,                                                    -- 当次邻区快照（JSON）
+    raw_json       TEXT,
+    create_time    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    FOREIGN KEY (map_id) REFERENCES t_map_layer(map_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_heatmap_scan_map_time
+    ON t_heatmap_scan(map_id, sample_time);
+CREATE INDEX IF NOT EXISTS idx_heatmap_scan_project_time
+    ON t_heatmap_scan(project_id, sample_time);
 

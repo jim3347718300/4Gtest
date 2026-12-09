@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from unittest import mock
 
@@ -14,6 +15,7 @@ from services.map_service import (
     MapService,
     probe_image,
 )
+from services.indoor_geometry import SimilarityTransform
 from services.point_template_service import PointTemplateService, TemplateSet
 from tests.db_base import DatabaseTestCase
 from tests.map_fixtures import PNG_MAGIC, make_png
@@ -214,16 +216,85 @@ class MapServiceTest(DatabaseTestCase):
         with self.assertRaises(MapError):
             self.maps.import_layer_file(self.project_id, "2F", self.db_path.parent / "nope.png")
 
-    def test_georeference_api_is_reserved(self) -> None:
+    def test_georeference_round_trip_and_anchor(self) -> None:
         result = self._import()
-        with self.assertRaises(NotImplementedError):
-            self.maps.set_georeference(result.map_id, srid=4326)
-        with self.assertRaises(NotImplementedError):
+        transform = SimilarityTransform(
+            a=2.0,
+            b=0.0,
+            tx=(40 - 1) / 2.0,
+            ty=(30 - 1) / 2.0,
+            origin_lat=30.0,
+            origin_lon=120.0,
+            image_width=40,
+            image_height=30,
+        )
+        self.maps.set_georeference(
+            result.map_id,
+            srid=4326,
+            transform=json.dumps(transform.to_payload()),
+            geo_bounds="119.9,29.9,120.1,30.1",
+            scale_factor=transform.scale_m_per_px,
+            scale_unit="m",
+        )
+        layer = self.maps.floor_map(self.project_id, "1F")
+        assert layer is not None
+        self.assertEqual(int(layer["srid"]), 4326)
+        self.assertAlmostEqual(float(layer["scale_factor"]), 0.5)
+        east, north = self.maps.normalized_to_world(result.map_id, 0.5, 0.5)
+        self.assertAlmostEqual(east, 0.0, places=6)
+        self.assertAlmostEqual(north, 0.0, places=6)
+        lon, lat = self.maps.normalized_to_geo(result.map_id, 0.5, 0.5)
+        self.assertAlmostEqual(lon, 120.0, places=6)
+        self.assertAlmostEqual(lat, 30.0, places=6)
+
+        self.maps.upsert_anchor(
+            result.map_id, "1:窗口", 0.1, 0.2, world_x=1.0, world_y=2.0, lon=120.01, lat=30.01
+        )
+        anchors = self.maps.anchors(result.map_id)
+        self.assertEqual(len(anchors), 1)
+        self.assertEqual(str(anchors[0]["anchor_name"]), "1:窗口")
+        self.assertAlmostEqual(float(anchors[0]["world_x"]), 1.0)
+
+        self.maps.clear_georeference(result.map_id)
+        layer = self.maps.floor_map(self.project_id, "1F")
+        assert layer is not None
+        self.assertIsNone(layer["transform"])
+        self.assertEqual(self.maps.anchors(result.map_id), [])
+        with self.assertRaises(MapError):
             self.maps.normalized_to_geo(result.map_id, 0.5, 0.5)
-        with self.assertRaises(NotImplementedError):
-            self.maps.normalized_to_world(result.map_id, 0.5, 0.5)
-        with self.assertRaises(NotImplementedError):
-            self.maps.upsert_anchor(result.map_id, "A", 0.1, 0.1, lon=113.0, lat=23.0)
+        with self.assertRaises(MapError):
+            self.maps.set_georeference(result.map_id, transform="{bad json")
+
+    def test_replace_map_invalidates_georeference_and_anchors(self) -> None:
+        result = self._import()
+        transform = SimilarityTransform(
+            a=2.0,
+            b=0.0,
+            tx=0.0,
+            ty=0.0,
+            origin_lat=30.0,
+            origin_lon=120.0,
+            image_width=40,
+            image_height=30,
+        )
+        self.maps.set_georeference(
+            result.map_id,
+            transform=json.dumps(transform.to_payload()),
+            scale_factor=0.5,
+            scale_unit="m",
+        )
+        self.maps.upsert_anchor(result.map_id, "1:窗口", 0.1, 0.2, lon=120.1, lat=30.1)
+        self.maps.import_floor_map(
+            self.project_id,
+            "1F",
+            make_png(60, 50),
+            replace=True,
+        )
+        layer = self.maps.floor_map(self.project_id, "1F")
+        assert layer is not None
+        self.assertIsNone(layer["transform"])
+        self.assertIsNone(layer["scale_factor"])
+        self.assertEqual(self.maps.anchors(result.map_id), [])
 
     def test_probe_image_rejects_unknown_data(self) -> None:
         self.assertEqual(probe_image(make_png(3, 2)), ("png", 3, 2))

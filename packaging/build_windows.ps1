@@ -8,7 +8,7 @@
     packaging\requirements-build.txt 中的固定版本构建依赖，然后执行：
       1. PyInstaller -> dist\4Gtest\4Gtest.exe
       2. 校验必须存在的运行时文件，禁止数据库/日志/照片/gui.ini/.bat 混入
-      3. Inno Setup 6 -> dist\4Gtest-Setup-1.37.exe
+      3. Inno Setup 6 -> dist\4Gtest-Setup-1.38.exe
       4. 生成 dist\SHA256SUMS.txt
 
 .PARAMETER Python
@@ -31,8 +31,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Version = "1.37"
-$Version4 = "1.37.0.0"
+$Version = "1.38"
+$Version4 = "1.38.0.0"
 $AppName = "4Gtest"
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -51,7 +51,16 @@ function Invoke-Checked {
         [Parameter(Mandatory = $true)][scriptblock]$Command
     )
     Write-Host "==> $Label" -ForegroundColor Cyan
-    & $Command
+    # PowerShell 5.1 会把原生程序写到 stderr 的正常日志当成 ErrorRecord；
+    # PyInstaller 的 INFO 走 stderr，临时关闭 Stop 才能用退出码判断成败。
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Command
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "$Label 失败（退出码 $LASTEXITCODE）"
     }

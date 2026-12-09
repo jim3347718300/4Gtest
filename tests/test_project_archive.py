@@ -16,6 +16,7 @@ from pathlib import Path
 
 from collector.photo_capture import DIRECTION_ORDER
 from db.dao.test_session_dao import TestSessionDAO
+from db.database import SCHEMA_VERSION
 from services.map_service import MapService
 from services.point_template_service import PointTemplateService, TemplateSet
 from services.project_archive_service import (
@@ -126,6 +127,18 @@ class ProjectArchiveServiceTest(DatabaseTestCase):
             anchor_name="A",
             x_norm=0.1,
             y_norm=0.1,
+        )
+        self.scan_id = self._insert(
+            "t_heatmap_scan",
+            project_id=self.project_id,
+            map_id=self.blob_map_id,
+            sample_time="2026-12-09 09:59:59",
+            latitude=30.123456,
+            longitude=120.123456,
+            rsrp=-88.0,
+            pci=42,
+            earfcn=1300,
+            band="B3",
         )
 
         # 射频 / 性能 / 语音 / GNSS / 工参 / 地理源
@@ -284,10 +297,11 @@ class ProjectArchiveServiceTest(DatabaseTestCase):
 
         info = self.service.inspect_package(result.path)
         self.assertEqual(info.project_no, "P-ARCHIVE")
-        self.assertEqual(info.schema_version, 5)
+        self.assertEqual(info.schema_version, SCHEMA_VERSION)
         self.assertEqual(info.point_count, 12)
         self.assertEqual(info.counts["t_point_photo"], 4)
         self.assertEqual(info.counts["t_map_layer"], 2)
+        self.assertEqual(info.counts["t_heatmap_scan"], 1)
         self.assertEqual(info.missing_files, ())
 
         with zipfile.ZipFile(result.path) as archive:
@@ -303,7 +317,8 @@ class ProjectArchiveServiceTest(DatabaseTestCase):
 
         self.assertEqual(manifest["format"], ARCHIVE_FORMAT)
         self.assertEqual(manifest["format_version"], ARCHIVE_FORMAT_VERSION)
-        self.assertEqual(manifest["schema_version"], 5)
+        self.assertEqual(manifest["schema_version"], SCHEMA_VERSION)
+        self.assertEqual(manifest["counts"]["t_heatmap_scan"], 1)
         self.assertEqual(manifest["project"]["project_no"], "P-ARCHIVE")
         self.assertNotIn(str(self.root), manifest_text)
         self.assertNotIn(":\\", manifest_text)
@@ -464,6 +479,14 @@ class ProjectArchiveServiceTest(DatabaseTestCase):
         assert anchor is not None
         self.assertEqual(anchor["anchor_name"], "A")
 
+        scan = self.db.query_one(
+            "SELECT * FROM t_heatmap_scan WHERE project_id = ? AND map_id = ?",
+            (result.project_id, int(blob_map["map_id"])),
+        )
+        assert scan is not None
+        self.assertEqual(int(scan["map_id"]), int(blob_map["map_id"]))
+        self.assertAlmostEqual(float(scan["latitude"]), 30.123456)
+
         geo = self.db.query_one(
             "SELECT * FROM t_geo_source WHERE project_id = ?", (result.project_id,)
         )
@@ -568,6 +591,52 @@ class ProjectArchiveServiceTest(DatabaseTestCase):
                 data = updates.get(info.filename, reader.read(info.filename))
                 writer.writestr(info, data)
         return target
+
+    def test_import_v6_package_loads_heatmap_scan_as_empty(self) -> None:
+        """v6 旧包没有 t_heatmap_scan：导入仍成功，新表按 0 行处理。"""
+        exported = self._export("v7.4gproj")
+        with zipfile.ZipFile(exported.path) as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            db_bytes = archive.read(DATABASE_MEMBER)
+        with tempfile.TemporaryDirectory() as temp_text:
+            legacy_db = Path(temp_text) / "legacy.db"
+            legacy_db.write_bytes(db_bytes)
+            conn = sqlite3.connect(str(legacy_db))
+            try:
+                conn.execute("DROP TABLE t_heatmap_scan")
+                conn.execute("PRAGMA user_version = 6")
+                conn.commit()
+            finally:
+                conn.close()
+            legacy_bytes = legacy_db.read_bytes()
+        manifest["schema_version"] = 6
+        manifest["counts"].pop("t_heatmap_scan", None)
+        manifest["database"]["byte_size"] = len(legacy_bytes)
+        manifest["database"]["sha256"] = hashlib.sha256(legacy_bytes).hexdigest()
+        legacy = self._rewrite_zip(
+            exported.path,
+            self.root / "v6.4gproj",
+            {
+                DATABASE_MEMBER: legacy_bytes,
+                "manifest.json": json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+            },
+        )
+
+        info = self.service.inspect_package(legacy)
+        self.assertEqual(info.schema_version, 6)
+        self.assertEqual(info.counts["t_heatmap_scan"], 0)
+        result = self.service.import_project(legacy)
+        self.assertEqual(
+            int(
+                self.db.query_scalar(
+                    "SELECT COUNT(*) FROM t_heatmap_scan WHERE project_id = ?",
+                    (result.project_id,),
+                )
+            ),
+            0,
+        )
+        self.assertEqual(result.counts["t_heatmap_scan"], 0)
+        self.assertEqual(result.point_count, 12)
 
     def test_rejects_tampered_database_and_file_hashes(self) -> None:
         exported = self._export("good.4gproj")

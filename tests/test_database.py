@@ -40,6 +40,8 @@ CORE_TABLES = {
     "t_site_cell",
     "t_cell_neighbor",
     "t_geo_source",
+    # schema v7：室内 GPS 扫图采样（只服务热力图）
+    "t_heatmap_scan",
 }
 CORE_VIEWS = {
     "v_point_serving_summary",
@@ -95,6 +97,8 @@ class SchemaTest(DatabaseTestCase):
         self.assertIn("idx_site_cell_pci", indexes)
         self.assertIn("idx_cell_neighbor_cell", indexes)
         self.assertIn("idx_event_session", indexes)
+        self.assertIn("idx_heatmap_scan_map_time", indexes)
+        self.assertIn("idx_heatmap_scan_project_time", indexes)
         trigger = self.db.query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' "
             "AND name = 'trg_project_touch_update_time'"

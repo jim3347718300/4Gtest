@@ -6,7 +6,7 @@
 * 两边的 DDL 必须保持一致，``tests/test_map_migration.py`` 会逐表比对
   （新建库 vs 升级库的表/列/索引/视图完全相同）。
 
-升级前 ``db/database.py`` 会先做一次在线备份（``survey_data.db.before-v5-...``），
+升级前 ``db/database.py`` 会先做一次在线备份（``survey_data.db.before-v{目标版本}-...``），
 现场升级失败可以直接用备份还原。
 
 English: never edit a released migration in place. Add a new version block and
@@ -473,12 +473,111 @@ _V5_STATEMENTS: tuple[str, ...] = (
     + _V5_VIEW_STATEMENTS
 )
 
+# ---------------------------------------------------------------------------
+# v5 -> v6：室内 GPS 配准基点
+#
+# 现场需求：室内没有可用 GPS 轨迹时，在平面图靠窗位置选 3 个以上「GPS 基点」，
+# 用相似变换（缩放 + 旋转 + 平移）把经纬度换算到平面图像素，生成相对热力图。
+# 这里只在标记表上增加一个布尔位；配准矩阵仍保存在 t_map_layer.transform，
+# 锚点快照仍写入 t_map_anchor，避免再引入一套重复的坐标表。
+# 与 schema.sql 第 8 节保持一致（tests/test_map_migration.py 会比对）。
+# ---------------------------------------------------------------------------
+_V6_ADD_MARKER_COLUMN = (
+    "ALTER TABLE t_point_marker ADD COLUMN gps_anchor INTEGER NOT NULL DEFAULT 0 "
+    "CHECK (gps_anchor IN (0,1))"
+)
+
+_V6_STATEMENTS: tuple[str, ...] = (
+    _V6_ADD_MARKER_COLUMN,
+    "DROP VIEW IF EXISTS v_map_marker_detail",
+    """
+    CREATE VIEW IF NOT EXISTS v_map_marker_detail AS
+    SELECT
+        m.marker_id,
+        m.map_id,
+        m.point_id,
+        m.x_norm,
+        m.y_norm,
+        m.note,
+        m.gps_anchor,
+        m.update_time          AS marker_update_time,
+        l.project_id,
+        l.floor                AS map_floor,
+        l.layer_name,
+        p.floor                AS point_floor,
+        p.point_name,
+        p.point_type,
+        p.test_status,
+        p.location_desc
+    FROM t_point_marker m
+    JOIN t_map_layer   l ON l.map_id   = m.map_id
+    JOIN t_sample_point p ON p.point_id = m.point_id
+    """,
+)
+
+# ---------------------------------------------------------------------------
+# v6 -> v7：室内扫图采样（GPS 定位 + 射频指标，只服务热力图插值）
+#
+# 现场需求：室内没有固定点位可测的区域，沿路线边走边采，样本只用于生成
+# 相对热力图，不生成伪点位、不写逐样本轨迹，也不参与点位测试统计。
+# 与 schema.sql 第 12 节保持一致（tests/test_map_migration.py 会比对）。
+# ---------------------------------------------------------------------------
+_V7_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS t_heatmap_scan (
+        scan_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id     INTEGER NOT NULL,
+        map_id         INTEGER NOT NULL,
+        sample_time    TEXT    NOT NULL,
+        source         TEXT    NOT NULL DEFAULT 'adb',
+        rsrp           REAL,
+        rsrq           REAL,
+        sinr           REAL,
+        rssi           REAL,
+        level          INTEGER,
+        pci            INTEGER CHECK (pci IS NULL OR pci BETWEEN 0 AND 503),
+        ci             INTEGER,
+        enb_id         INTEGER,
+        tac            INTEGER,
+        earfcn         INTEGER,
+        band           TEXT,
+        bandwidth      REAL,
+        latitude       REAL    NOT NULL CHECK (latitude  BETWEEN -90  AND 90),
+        longitude      REAL    NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+        altitude       REAL,
+        speed          REAL,
+        bearing        REAL    CHECK (bearing IS NULL OR bearing BETWEEN 0 AND 360),
+        accuracy_h     REAL,
+        accuracy_v     REAL,
+        neighbors_json TEXT,
+        raw_json       TEXT,
+        create_time    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+        FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+            ON DELETE CASCADE ON UPDATE CASCADE,
+        FOREIGN KEY (map_id) REFERENCES t_map_layer(map_id)
+            ON DELETE CASCADE ON UPDATE CASCADE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_heatmap_scan_map_time "
+    "ON t_heatmap_scan(map_id, sample_time)",
+    "CREATE INDEX IF NOT EXISTS idx_heatmap_scan_project_time "
+    "ON t_heatmap_scan(project_id, sample_time)",
+)
+
 # target_version -> 从 (target_version - 1) 升级到该版本需要的语句
 STEPS: Mapping[int, Sequence[str]] = {
     2: _V2_STATEMENTS,
     3: _V3_STATEMENTS,
     4: _V4_STATEMENTS,
     5: _V5_STATEMENTS,
+    6: _V6_STATEMENTS,
+    7: _V7_STATEMENTS,
+}
+
+# 兼容旧库缺列 / 重复执行：这些 ALTER 只在列不存在时执行。
+_CONDITIONAL_ALTERS: Mapping[str, tuple[str, str]] = {
+    _V5_ADD_SESSION_COLUMN: ("t_rf_event", "session_id"),
+    _V6_ADD_MARKER_COLUMN: ("t_point_marker", "gps_anchor"),
 }
 
 
@@ -503,9 +602,9 @@ def apply_step(conn: sqlite3.Connection, target: int) -> None:
         for sql in statements:
             # v1 库可能没有 t_rf_event：上面的 CREATE IF NOT EXISTS 已补全；
             # 若列已存在则跳过 ALTER，避免 duplicate column name。
-            if sql == _V5_ADD_SESSION_COLUMN:
-                if _has_column(conn, "t_rf_event", "session_id"):
-                    continue
+            conditional = _CONDITIONAL_ALTERS.get(sql)
+            if conditional is not None and _has_column(conn, *conditional):
+                continue
             conn.execute(sql)
         conn.execute(f"PRAGMA user_version = {int(target)}")
         conn.execute("COMMIT")

@@ -23,6 +23,7 @@ class PointMarkerDAO(BaseDAO):
         "x_norm",
         "y_norm",
         "note",
+        "gps_anchor",
         "create_time",
         "update_time",
     )
@@ -106,6 +107,27 @@ class PointMarkerDAO(BaseDAO):
         return self.update(
             int(marker_id), x_norm=float(x_norm), y_norm=float(y_norm), update_time=now_text()
         )
+
+    def set_gps_anchor(self, marker_id: int, enabled: bool) -> int:
+        """标记/取消「靠窗 GPS 基点」；配准矩阵由服务层负责失效。"""
+        return self.update(
+            int(marker_id),
+            gps_anchor=1 if enabled else 0,
+            update_time=now_text(),
+        )
+
+    def gps_anchor_index(self, map_id: int) -> dict[int, sqlite3.Row]:
+        """point_id -> 基点标记行（配准服务收集锚点用）。"""
+        return {
+            int(row["point_id"]): row
+            for row in self.db.query_all(
+                "SELECT * FROM t_point_marker WHERE map_id = ? AND gps_anchor = 1",
+                (int(map_id),),
+            )
+        }
+
+    def count_gps_anchors(self, map_id: int) -> int:
+        return self.count("map_id = ? AND gps_anchor = 1", (int(map_id),))
 
     def delete_by_map(self, map_id: int) -> int:
         return self.delete_where("map_id = ?", (int(map_id),))

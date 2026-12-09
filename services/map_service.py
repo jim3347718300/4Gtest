@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from db.dao.map_anchor_dao import MapAnchorDAO
 from db.dao.map_layer_dao import MapLayerDAO
 from db.dao.point_marker_dao import PointMarkerDAO
 from db.dao.project_dao import ProjectDAO
@@ -31,6 +32,7 @@ from db.models import (
     MarkerProgress,
     check_normalized,
 )
+from services.indoor_geometry import IndoorGeometryError, SimilarityTransform
 from services.point_template_service import Floor
 
 # 单张图上限：20 MB / 长边 4096 像素（再大手机端也看不清，只会拖慢界面）
@@ -40,7 +42,6 @@ DEFAULT_LAYER_NAME = "平面图"
 MAX_LAYER_NAME_LEN = 40
 
 CAD_IMPORT_HINT = "第一版暂不支持直接导入 DXF/DWG：请在 CAD 中「另存为」PDF 或 PNG 后再导入。"
-GEO_IMPORT_HINT = "地理配准（经纬度/工程坐标换算）尚未开放：当前只支持在平面图上按比例布点。"
 
 
 class MapError(ValueError):
@@ -185,6 +186,7 @@ class MapService:
         self.db = db
         self.layer_dao = MapLayerDAO(db)
         self.marker_dao = PointMarkerDAO(db)
+        self.anchor_dao = MapAnchorDAO(db)
         self.point_dao = SamplePointDAO(db)
         self.project_dao = ProjectDAO(db)
 
@@ -300,6 +302,8 @@ class MapService:
         if original_name:
             fields["original_name"] = str(original_name)[:255]
         with self.db.transaction():
+            # 换底图 = 坐标系变了：旧矩阵和锚点快照不能再用于新图。
+            self._invalidate_georeference(int(map_id))
             self.layer_dao.replace_image(map_id, fields)
             self.project_dao.touch(layer["project_id"])
         return ImportedMap(
@@ -382,7 +386,11 @@ class MapService:
                 f"与当前平面图楼层 {layer['floor']} 不一致"
             )
         x_value, y_value = self._norm_pair(x_norm, y_norm)
+        existing = self.marker_dao.get_by_point(layer["map_id"], point["point_id"])
         with self.db.transaction():
+            # 已勾选的 GPS 基点被重新摆放后，旧配准立即失效（非基点移动不受影响）。
+            if existing is not None and int(existing["gps_anchor"] or 0):
+                self._invalidate_georeference(int(layer["map_id"]))
             self.marker_dao.upsert_marker(
                 layer["map_id"], point["point_id"], x_value, y_value, note
             )
@@ -397,6 +405,8 @@ class MapService:
         x_value, y_value = self._norm_pair(x_norm, y_norm)
         with self.db.transaction():
             changed = self.marker_dao.move(marker_id, x_value, y_value)
+            if int(marker["gps_anchor"] or 0):
+                self._invalidate_georeference(int(layer["map_id"]))
             self.project_dao.touch(layer["project_id"])
         return changed
 
@@ -405,6 +415,8 @@ class MapService:
         layer = self._require_layer(marker["map_id"])
         self._require_editable_project(layer["project_id"])
         with self.db.transaction():
+            if int(marker["gps_anchor"] or 0):
+                self._invalidate_georeference(int(layer["map_id"]))
             deleted = self.marker_dao.delete(marker_id)
             self.project_dao.touch(layer["project_id"])
         return deleted
@@ -478,21 +490,67 @@ class MapService:
         self,
         map_id: int,
         *,
-        srid: int | None = None,
+        srid: int | None = 4326,
         geo_bounds: str | None = None,
         transform: str | None = None,
+        scale_factor: float | None = None,
+        scale_unit: str | None = None,
+        clear_anchors: bool = False,
     ) -> None:
-        raise NotImplementedError(GEO_IMPORT_HINT)
+        """写入/清空图层配准字段（矩阵由 IndoorCalibrationService 计算）。"""
+        layer = self._require_layer(map_id)
+        self._require_editable_project(layer["project_id"])
+        if transform is not None:
+            try:
+                payload = json.loads(str(transform))
+                if not isinstance(payload, dict):
+                    raise ValueError
+                SimilarityTransform.from_payload(payload)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise MapError(f"配准矩阵格式错误：{exc}") from exc
+        with self.db.transaction():
+            self.layer_dao.set_georeference(
+                int(map_id),
+                srid=srid,
+                geo_bounds=geo_bounds,
+                transform=transform,
+                scale_factor=scale_factor,
+                scale_unit=scale_unit,
+            )
+            if clear_anchors:
+                self.anchor_dao.delete_by_map(int(map_id))
+            self.project_dao.touch(layer["project_id"])
 
-    def normalized_to_geo(
-        self, map_id: int, x_norm: float, y_norm: float
-    ) -> tuple[float, float]:
-        raise NotImplementedError(GEO_IMPORT_HINT)
+    def clear_georeference(self, map_id: int, *, clear_anchors: bool = True) -> None:
+        layer = self._require_layer(map_id)
+        self._require_editable_project(layer["project_id"])
+        with self.db.transaction():
+            self._invalidate_georeference(int(map_id), clear_anchors=clear_anchors)
+            self.project_dao.touch(layer["project_id"])
 
     def normalized_to_world(
         self, map_id: int, x_norm: float, y_norm: float
     ) -> tuple[float, float]:
-        raise NotImplementedError(GEO_IMPORT_HINT)
+        """归一化平面图坐标 -> 局部 ENU（E, N，米）。"""
+        layer = self._require_layer(map_id)
+        x_value, y_value = self._norm_pair(x_norm, y_norm)
+        transform = self._transform_for_layer(layer)
+        try:
+            return transform.normalized_to_world(x_value, y_value)
+        except IndoorGeometryError as exc:
+            raise MapError(str(exc)) from exc
+
+    def normalized_to_geo(
+        self, map_id: int, x_norm: float, y_norm: float
+    ) -> tuple[float, float]:
+        """归一化平面图坐标 -> ``(lon, lat)``（WGS84）。"""
+        layer = self._require_layer(map_id)
+        x_value, y_value = self._norm_pair(x_norm, y_norm)
+        transform = self._transform_for_layer(layer)
+        try:
+            return transform.normalized_to_lonlat(x_value, y_value)
+        except IndoorGeometryError as exc:
+            raise MapError(str(exc)) from exc
 
     def upsert_anchor(
         self,
@@ -506,7 +564,31 @@ class MapService:
         lon: float | None = None,
         lat: float | None = None,
     ) -> None:
-        raise NotImplementedError(GEO_IMPORT_HINT)
+        layer = self._require_layer(map_id)
+        self._require_editable_project(layer["project_id"])
+        name = str(anchor_name or "").strip()
+        if not name:
+            raise MapError("配准控制点名称不能为空")
+        x_value, y_value = self._norm_pair(x_norm, y_norm)
+        if lon is not None and not -180.0 <= float(lon) <= 180.0:
+            raise MapError(f"经度超出范围：{lon}")
+        if lat is not None and not -90.0 <= float(lat) <= 90.0:
+            raise MapError(f"纬度超出范围：{lat}")
+        with self.db.transaction():
+            self.anchor_dao.upsert_anchor(
+                int(map_id),
+                name,
+                x_value,
+                y_value,
+                world_x=world_x,
+                world_y=world_y,
+                lon=lon,
+                lat=lat,
+            )
+            self.project_dao.touch(layer["project_id"])
+
+    def anchors(self, map_id: int) -> list[Any]:
+        return self.anchor_dao.list_by_map(int(map_id))
 
     # ------------------------------------------------------------------
     # 内部校验
@@ -582,6 +664,24 @@ class MapService:
             )
         digest = hashlib.sha256(data).hexdigest()
         return fmt, int(width), int(height), digest
+
+    def _transform_for_layer(self, layer: Any) -> SimilarityTransform:
+        text = layer["transform"]
+        if not text:
+            raise MapError("该平面图尚未完成室内配准：请先勾选 GPS 基点并计算配准")
+        try:
+            payload = json.loads(str(text))
+            if not isinstance(payload, dict):
+                raise ValueError("transform 不是 JSON 对象")
+            return SimilarityTransform.from_payload(payload)
+        except (TypeError, ValueError, json.JSONDecodeError, IndoorGeometryError) as exc:
+            raise MapError(f"该平面图的配准参数已损坏，请重新计算：{exc}") from exc
+
+    def _invalidate_georeference(self, map_id: int, *, clear_anchors: bool = True) -> None:
+        """内部失效（调用方负责事务）：清矩阵/尺度/范围，必要时删锚点快照。"""
+        self.layer_dao.clear_georeference(int(map_id))
+        if clear_anchors:
+            self.anchor_dao.delete_by_map(int(map_id))
 
     def _require_editable_project(self, project_id: Any):
         project = self.project_dao.get(int(project_id))

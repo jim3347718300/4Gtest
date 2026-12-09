@@ -3,6 +3,7 @@
 from db.dao.base_dao import BaseDAO
 from db.dao.geo_source_dao import GeoSourceDAO
 from db.dao.gnss_dao import GnssSampleDAO, GnssSatelliteDAO
+from db.dao.heatmap_scan_dao import HeatmapScanDAO
 from db.dao.map_layer_dao import MapLayerDAO
 from db.dao.neighbor_cell_dao import NeighborCellDAO
 from db.dao.performance_dao import PerformanceDAO
@@ -37,4 +38,5 @@ __all__ = [
     "SiteCellDAO",
     "CellNeighborDAO",
     "GeoSourceDAO",
+    "HeatmapScanDAO",
 ]

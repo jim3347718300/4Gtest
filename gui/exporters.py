@@ -14,7 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from PyQt5.QtGui import QTextDocument
+from PyQt5.QtCore import QUrl
+from PyQt5.QtGui import QTextDocument, QTextFrame, QTextTable
 from PyQt5.QtPrintSupport import QPrinter
 
 from db.models import (
@@ -525,8 +526,32 @@ tr:nth-child(even) td {{ background:#f8fafc; }}
 </body></html>"""
 
 
-def write_pdf_report(path: str | Path, html_text: str) -> Path:
+def _repeat_table_headers(frame: QTextFrame) -> None:
+    """让跨页表格在每页重复表头。
+
+    QTextDocument 不会像浏览器那样自动重复 ``<thead>``；对至少三列的数据
+    表设置 ``headerRowCount=1`` 后，Qt 自己会在分页处补表头。两列的键值表
+    和 KPI 表不设置，避免把普通首行误当表头。
+    """
+    for child in frame.childFrames():
+        if isinstance(child, QTextTable):
+            if child.rows() > 1 and child.columns() >= 3:
+                table_format = child.format()
+                if table_format.headerRowCount() != 1:
+                    table_format.setHeaderRowCount(1)
+                    child.setFormat(table_format)
+        _repeat_table_headers(child)
+
+
+def write_pdf_report(
+    path: str | Path,
+    html_text: str,
+    resources: Mapping[str, Any] | None = None,
+) -> Path:
     """用 QtPrintSupport 输出 A4 横向 PDF（不依赖额外第三方库）。
+
+    ``resources`` 是报告层返回的 ``{资源键: QImage}`` 映射；HTML 里的
+    ``<img src="键">`` 必须先在 QTextDocument 注册，否则 Qt 只画占位框。
 
     打印接口在目标不可写/驱动失败时不一定抛异常，可能只留下空文件；
     这里显式校验产物，避免界面提示“导出成功”但用户找不到文件。
@@ -540,9 +565,12 @@ def write_pdf_report(path: str | Path, html_text: str) -> Path:
     printer.setOutputFileName(str(target))
     printer.setPageSize(QPrinter.A4)
     printer.setOrientation(QPrinter.Landscape)
-    printer.setPageMargins(12.0, 12.0, 12.0, 12.0, QPrinter.Millimeter)
+    printer.setPageMargins(10.0, 10.0, 10.0, 10.0, QPrinter.Millimeter)
     document = QTextDocument()
+    for key, image in (resources or {}).items():
+        document.addResource(QTextDocument.ImageResource, QUrl(str(key)), image)
     document.setHtml(html_text)
+    _repeat_table_headers(document.rootFrame())
     document.print_(printer)
     if not target.exists() or target.stat().st_size == 0:
         raise OSError(f"PDF 未生成或文件为空：{target}")

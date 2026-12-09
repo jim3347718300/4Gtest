@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from PyQt5.QtCore import Qt, QUrl, pyqtSignal
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtGui import QColor, QDesktopServices, QImage, QPainter
 from PyQt5.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -38,7 +38,6 @@ from PyQt5.QtWidgets import (
 from gui.context import AppContext
 from gui.export_paths import choose_export_directory
 from gui.exporters import (
-    build_report_html,
     export_event_csv,
     export_gnss_csv,
     export_gnss_satellite_csv,
@@ -50,6 +49,9 @@ from gui.exporters import (
     safe_filename_component,
     write_pdf_report,
 )
+from gui.indoor_heatmap_renderer import heatmap_legend_image, heatmap_overlay_image
+from gui.map_image import qimage_from_bytes
+from gui.report_document import HeatmapReportPage, build_detailed_report
 from gui.widgets import make_button, show_error, show_info
 
 # Contract: run(context, project_id, floor, target_path) -> exported row count.
@@ -89,13 +91,128 @@ def _rows_spec(
     return ExportSpec(key, group, title, filename, hint, run)
 
 
+def _compose_heatmap_image(base: QImage | None, data: Any, *, max_width: int = 1600) -> QImage:
+    """把透明热力图叠到平面图上（只读渲染，不改动任何图层）。"""
+    overlay = heatmap_overlay_image(data, alpha=180)
+    if base is not None and not base.isNull():
+        canvas = QImage(base.size(), QImage.Format_ARGB32_Premultiplied)
+        canvas.fill(QColor("#ffffff"))
+        painter = QPainter(canvas)
+        try:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            painter.drawImage(0, 0, base)
+            painter.drawImage(
+                0,
+                0,
+                overlay.scaled(
+                    base.size(),
+                    Qt.IgnoreAspectRatio,
+                    Qt.SmoothTransformation,
+                ),
+            )
+        finally:
+            painter.end()
+    else:
+        canvas = overlay
+    if canvas.width() > max_width:
+        canvas = canvas.scaledToWidth(max_width, Qt.SmoothTransformation)
+    return canvas
+
+
+def _heatmap_pages(
+    context: AppContext,
+    project_id: int,
+    floor: str | None,
+) -> list[HeatmapReportPage]:
+    """为 PDF 末尾附页生成热力图；没有平面图或渲染失败时安静跳过。"""
+    service = getattr(context, "indoor_heatmap_service", None)
+    map_service = getattr(context, "map_service", None)
+    if service is None or map_service is None:
+        return []
+    try:
+        maps = list(map_service.list_floor_maps(project_id))
+    except Exception:  # noqa: BLE001 - 热力图是附加页，不能阻断主报告
+        return []
+    pages: list[HeatmapReportPage] = []
+    for layer_meta in maps:
+        map_floor = str(layer_meta["floor"] or "")
+        if floor is not None and map_floor != floor:
+            continue
+        map_id = int(layer_meta["map_id"])
+        try:
+            layers = list(
+                service.list_layers(project_id, map_id, include_scan=True)
+            )
+            if not layers:
+                continue
+            layer_key = "all" if any(layer.key == "all" for layer in layers) else layers[0].key
+            data = service.build_heatmap(
+                project_id, map_id, layer_key, "rsrp", include_scan=True
+            )
+            base: QImage | None = None
+            try:
+                payload = map_service.load_map_image(map_id)
+                base = qimage_from_bytes(payload.data)
+            except Exception:  # noqa: BLE001 - 无底图时仍输出透明热力图
+                base = None
+            image = _compose_heatmap_image(base, data)
+            if image.isNull():
+                continue
+            pages.append(
+                HeatmapReportPage(
+                    title=f"{map_floor} · {data.layer_label} · RSRP 热力图",
+                    image=image,
+                    subtitle=f"{layer_meta['layer_name']} · {data.metric_label}",
+                    legend=heatmap_legend_image(data, width=320, height=64),
+                    metadata=tuple(data.metadata_lines()),
+                    note="热力图按固定色阶渲染；扫图样本只参与插值，不计入测试点位。",
+                )
+            )
+        except Exception:  # noqa: BLE001 - 单个图层失败不影响其它楼层
+            continue
+    return pages
+
+
 def _run_pdf(context: AppContext, project_id: int, floor: str | None, path: Path) -> int:
     project = dict(context.project_service.require_project(project_id))
-    aggregate = context.query_service.project_aggregate(project_id, floor)
-    points = context.query_service.export_rows(project_id, floor)
-    voices = context.query_service.voice_calls_by_project(project_id, floor)
-    html_text = build_report_html(project, aggregate, points, voices, floor=floor)
-    write_pdf_report(path, html_text)
+    query = context.query_service
+    aggregate = query.project_aggregate(project_id, floor)
+    points = [dict(row) for row in query.point_list(project_id, floor)]
+    serving_by_point: dict[int, list[Any]] = {}
+    neighbor_by_point: dict[int, list[Any]] = {}
+    event_by_point: dict[int, list[Any]] = {}
+    voice_by_point: dict[int, list[Any]] = {}
+    gnss_by_point: dict[int, list[Any]] = {}
+    satellite_by_point: dict[int, list[Any]] = {}
+    performance_by_point: dict[int, Any] = {}
+    for point in points:
+        point_id = int(point["point_id"])
+        serving_by_point[point_id] = query.serving_records(point_id)
+        neighbor_by_point[point_id] = query.neighbor_records(point_id)
+        event_by_point[point_id] = query.point_events(point_id)
+        voice_by_point[point_id] = query.voice_calls(point_id)
+        performance = query.performance(point_id)
+        if performance is not None:
+            performance_by_point[point_id] = performance
+        gnss = query.point_gnss(point_id)
+        gnss_by_point[point_id] = [gnss] if gnss is not None else []
+        satellite_by_point[point_id] = query.point_gnss_satellites(point_id)
+    heatmaps = _heatmap_pages(context, project_id, floor)
+    report = build_detailed_report(
+        project=project,
+        points=points,
+        aggregate=aggregate,
+        serving_by_point=serving_by_point,
+        neighbor_by_point=neighbor_by_point,
+        event_by_point=event_by_point,
+        performance_by_point=performance_by_point,
+        voice_by_point=voice_by_point,
+        gnss_by_point=gnss_by_point,
+        satellite_by_point=satellite_by_point,
+        heatmaps=heatmaps,
+        floor=floor,
+    )
+    write_pdf_report(path, report.html, report.resources)
     return len(points)
 
 
@@ -114,7 +231,7 @@ EXPORT_SPECS: tuple[ExportSpec, ...] = (
         "工程与点位",
         "PDF 测试报告",
         "测试报告.pdf",
-        "工程概况、指标汇总、点位明细与语音拨测",
+        "工程概况、点位总览、逐点详情、统计图表与室内热力图附页",
         _run_pdf,
     ),
     _rows_spec(

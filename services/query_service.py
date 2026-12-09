@@ -87,11 +87,13 @@ class QueryService:
     # ------------------------------------------------------------------
     def point_list(self, project_id: int, floor: str | None = None) -> list[sqlite3.Row]:
         sql = """
-            SELECT v.*, g.gnss_latitude, g.gnss_longitude, g.gnss_altitude,
+            SELECT v.*, sp.location_desc, sp.remark,
+                   g.gnss_latitude, g.gnss_longitude, g.gnss_altitude,
                    g.gnss_accuracy, g.satellite_count, g.gnss_used,
                    g.mean_cn0 AS gnss_mean_cn0, g.gnss_fix_time, g.gnss_sample_time,
                    ph.photo_count, ph.last_captured_at AS photo_last_time
               FROM v_point_full v
+              JOIN t_sample_point sp ON sp.point_id = v.point_id
               LEFT JOIN v_point_gnss g ON g.point_id = v.point_id
               LEFT JOIN v_point_photo ph ON ph.point_id = v.point_id
              WHERE v.project_id = :pid

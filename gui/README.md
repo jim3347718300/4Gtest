@@ -16,15 +16,14 @@ python -m gui
 备份默认写到软件目录的 `backups\`。日志同时写控制台与 `logs/gui.log`
 （2 MB × 3 份滚动、UTF-8），`FG_LOG_DIR` 可改目录，`FG_NO_FILE_LOG=1` 只输出控制台。
 
-## 六个一级模块（页内 Tab）
+## 五个一级模块（页内 Tab）
 
 | 一级模块 | 页内 Tab | 文件 | 覆盖需求 |
 | --- | --- | --- | --- |
-| 工程与点位 | 工程管理 / 采样点配置 | `gui/project_page.py` / `gui/point_page.py` | 工程新建/搜索/打开/继续/归档/删除/数据库维护/**工程包导入导出**；楼层与点位模板、批量初始化、点位增删改、**地图布点**（页内第二个 Tab：导入平面图、图上摆点/拖动）、点位表「地图」「GPS坐标」列 |
-| 设备与采集 | 设备连接 / 测试执行 | `gui/device_page.py` / `gui/execution_page.py` | ADB 设备、自动安装手机端 APK、USB↔WiFi、断连横幅；单点/批量/断点续测/语音拨测、执行前自检、只读平面图（列表/地图双向联动）、执行日志、结果导出入口、四周照片 |
-| 实时分析 | 实时分析 | `gui/monitor_page.py` | 22 项实时服务小区指标、8 指标趋势曲线、邻区排序/强干扰高亮、射频事件、历史趋势、问题点位；卫星定位卡片（经纬度/精度/可见与定位卫星/逐颗卫星）；事件走顶部非模态横幅 |
-| 轨迹与地图 | 测试轨迹 / 离线地理图 | `gui/trace_page.py` / `gui/geo_map_page.py` | 会话创建/暂停/继续/结束、逐样本轨迹采集、坐标路径与 RSRP 趋势回放；离线地理源登记（WGS84/GCJ-02/BD-09/图片）、轨迹统一转 WGS84 后上图 |
-| 结果与导出 | 结果与导出（单页） | `gui/results_page.py` | 工程汇总、点位结果、服务小区/邻区/卫星定位/卫星明细/四周照片/性能/语音/事件明细；顶部只保留「导出中心…」与「打开导出目录」，CSV/PDF 统一在导出中心勾选批量导出（四周照片页签可双击打开原图） |
+| 工程与点位 | 工程管理 / 采样点配置 | `gui/project_page.py` / `gui/point_page.py` | 工程新建/搜索/打开/继续/归档/删除/数据库维护/**工程包导入导出**；楼层与点位模板、批量初始化、点位增删改、**地图布点**（导入平面图、图上摆点/拖动、**GPS 基点勾选与室内配准**）、点位表「地图」「GPS坐标」列 |
+| 设备与采集 | 设备连接 / 测试执行 / 实时分析 | `gui/device_page.py` / `gui/execution_page.py` / `gui/monitor_page.py` | ADB 设备、自动安装手机端 APK、USB↔WiFi、断连横幅；单点/批量/断点续测/语音拨测、执行前自检、只读平面图（列表/地图双向联动）、执行日志、结果导出入口、四周照片；22 项实时指标、趋势/邻区/事件/卫星定位（执行期间自动暂停，结束后按原状态恢复） |
+| 轨迹与地图 | 测试轨迹 / 离线地理图 / 扫图采样 / 室内热力图 | `gui/trace_page.py` / `gui/geo_map_page.py` / `gui/map_scan_page.py` / `gui/indoor_map_page.py` | 会话与逐样本轨迹、回放；离线地理源（WGS84/GCJ-02/BD-09/图片）；**扫图采样**（GPS + 实时射频指标，只写 `t_heatmap_scan`，不生成点位/轨迹/事件）；室内 GPS 基点配准后的相对热力图（总体/频段/小区/基站，可融合扫图样本）、固定色阶、图层批量 PNG + 多页 PDF |
+| 结果与导出 | 结果与导出（单页） | `gui/results_page.py` | 工程汇总、点位结果、服务小区/邻区/卫星定位/卫星明细/四周照片/性能/语音/事件明细；顶部只保留「导出中心…」与「打开导出目录」，CSV/详细 PDF 统一在导出中心勾选批量导出（详细 PDF 含总体概况、点位总览、逐点详情、统计图表与室内热力图附页；四周照片页签可双击打开原图） |
 | 工参与资料 | 基站工参 | `gui/site_cell_page.py` | 工参库新增/修改/删除（PCI+CI 唯一）、按站点/小区/PCI/CI 搜索、工参邻区整组替换；校验集中在 `services/site_cell_service.py` |
 
 主窗口 `gui/main_window.py` 顶部常驻 `DeviceStatusBar`：设备型号 + 连接方式 +
@@ -41,23 +40,29 @@ python -m gui
 gui/
   app.py            # 启动入口：配置 -> 建库 -> 服务 -> 主窗口
   context.py        # AppContext：一次构建全部 service（页面共享）
-  main_window.py    # 顶部状态栏 + 非模态横幅 + 6 模块导航（页内 Tab） + 托盘/快捷键
+  main_window.py    # 顶部状态栏 + 非模态横幅 + 5 模块导航（页内 Tab） + 托盘/快捷键
   project_page.py   # 工程管理页 + 工程表单/清理/工程包导入预览对话框
   point_page.py     # 采样点配置页 + 地图布点 Tab + 单点新增对话框
   map_image.py      # 平面图位图化：图片走 Qt、PDF 走 pypdfium2，统一输出 PNG 字节
   map_canvas.py     # 地图画布：QGraphicsView + 可拖动的点位标记（归一化坐标）
   device_page.py    # 设备连接页
   execution_page.py # 测试执行页 + 只读平面图（列表/地图双向联动）+ 执行前自检/试拨/人工质量
-  monitor_page.py   # 实时分析页
+  monitor_page.py   # 实时分析页（执行期间暂停/恢复）
   trace_page.py     # 测试轨迹页：会话 + 逐样本列表/回放
   site_cell_page.py # 基站工参 + 工参邻区维护页
-  geo_map_page.py   # 离线地理源 + 轨迹上图页
+  geo_map_page.py   # 离线地理源 + 轨迹上图页（室外地图保持原样）
+  map_scan_page.py  # 室内扫图采样页：GPS 门控 + 实时指标，只写热力图样本
+  indoor_map_page.py # 室内相对热力图页（可包含/排除扫图采样）
+  indoor_export_dialog.py # 室内图层批量 PNG + 多页 PDF
+  indoor_heatmap_renderer.py # QImage/QPainter 热力图叠加、图例、导出合成
   results_page.py   # 结果与导出页（入口只保留导出中心/打开目录）
-  export_center.py  # 导出中心：EXPORT_SPECS + 勾选批量导出 + ZIP
+  export_center.py  # 导出中心：EXPORT_SPECS + 取数/渲染热力图 + 勾选批量导出 + ZIP
   export_paths.py   # 选文件/选目录/打开目录（页面共用）
   quality_dialog.py # 语音质量大按钮弹窗（数字键/倒计时/任务栏提醒）
   preflight_dialog.py # 自检清单弹窗
-  exporters.py      # CSV 列定义 + PDF 报告渲染
+  report_document.py # 详细 PDF 报告：概况/点位总览/逐点详情/图表/热力图附页
+  report_charts.py  # 报告图表：QPainter 折线/柱状/直方图/环形图 -> QImage
+  exporters.py      # CSV 列定义 + write_pdf_report（Qt 打印、资源注册、产物校验）
   settings.py       # gui.ini：窗口、上次工程/页面、执行参数、导出目录
   widgets.py        # Card / MetricChip / DeviceStatusBar / 提示封装
   workers.py        # QRunnable 后台任务（adb、备份不阻塞 UI）
@@ -71,8 +76,18 @@ GUI 冒烟测试使用临时文件，避免污染现场设置。
 
 * `services/point_template_service.py`：`Floor` / `FloorPlan`（底层顶层必测、隔层抽测）、
   `TemplateSet`（9+3 模板）、`PointTemplateService.initialize()`（`INSERT OR IGNORE` 幂等）。
-* `services/map_service.py`：`MapService`（平面图导入/更换/删除、标记摆放与进度），
-  `probe_image()` 只解析文件头就能拿到位图尺寸；地理配准接口已预留。
+* `services/map_service.py`：`MapService`（平面图导入/更换/删除、标记摆放与进度、
+  配准字段读写），`probe_image()` 只解析文件头就能拿到位图尺寸；换图/锚点移动/删除
+  会自动让旧配准失效。
+* `services/indoor_geometry.py`：局部 ENU + 4 参数相似变换（缩放/旋转/平移），
+  纯 Python 高斯消元，不依赖 numpy/scipy。
+* `services/indoor_calibration_service.py`：GPS 基点采集（轨迹中位数，回退点位最新定位）、
+  异常点剔除、质量分级、`t_map_layer.transform`/`t_map_anchor` 快照与失效规则。
+* `services/heatmap_scan_service.py`：GPS 扫图采样（`has_fix`、非 0 坐标、定位年龄、
+  可选精度阈值门控），只写 `t_heatmap_scan`；不创建点位/轨迹/事件，坐标仍用平面图配准矩阵。
+* `services/indoor_heatmap_service.py`：按总体/频段/小区/基站筛选轨迹与扫图样本、
+  按点位聚合或对扫图样本做空间分箱中位数、IDW 网格与固定色阶范围；只读，不改采集结果。
+  扫图只增加热力图节点，不计入 `point_count`。
 * `services/device_service.py`：`DeviceProfile` / `SignalSnapshot`，复用
   `collector.parsers.registry`，信号口径与采集器一致；`enable_wireless()` 走
   `adb tcpip -> wlan0 -> adb connect`；`initialize_apk()` 负责“查状态 ->
@@ -82,7 +97,7 @@ GUI 冒烟测试使用临时文件，避免污染现场设置。
   `VACUUM` 整理。
 * `services/project_archive_service.py`：`.4gproj` 工程包导出 / 预览 / 导入；
   导出使用只读快照并只保留目标工程，导入永远创建新工程并重映射主键、外键、
-  轨迹 JSON 中的已知 ID 与附件路径。
+  轨迹 JSON 中的已知 ID 与附件路径；schema v6 旧包可导入，v7 新增的扫图表按空表处理。
 * `services/preflight_service.py`：执行前只读自检（adb / 设备 / 号码 / 通话状态 / 点位范围），
   返回阻塞项与提醒项，由 `gui/preflight_dialog.py` 展示。
 * 数据层新增：`SamplePointDAO.insert_many_ignore()`、`ProjectDAO.delete_by_status()/cascade_counts()`、
@@ -99,7 +114,7 @@ GUI 冒烟测试使用临时文件，避免污染现场设置。
 * USB 直连无法由软件物理断开，界面会明确提示拔线；WiFi 断开走 `adb disconnect`；
 * 工程选择在工程页、采样点、执行、实时分析、结果页之间自动同步；打开工程进采样点页，继续测试进执行页；
 * 语音质量弹窗支持数字键 `1~5`、10 秒倒计时、任务栏闪烁；未接通/掉话自动记录，不再连续弹窗；
-* 快捷键：`Ctrl+1~6` 切换一级模块、`F5` 刷新当前页、`Ctrl+Enter` 测当前点、
+* 快捷键：`Ctrl+1~5` 切换一级模块、`F5` 刷新当前页、`Ctrl+Enter` 测当前点、
   `Ctrl+Shift+Enter` 批量、`F9` 暂停/继续；页内功能用 Tab 切换；
 * 顶部位置来自实时分析页的卫星定位：没有有效定位时显示 `—`，不显示 0,0；
   顶部第二行显示工程编号 / 站点 / 楼层 / 当前点位；
@@ -111,6 +126,9 @@ GUI 冒烟测试使用临时文件，避免污染现场设置。
 * 所有导出只走 `QueryService`，CSV 使用 UTF-8 BOM，PDF 由 `QtPrintSupport` 生成，不新增第三方依赖；
   「导出中心」把点位汇总、PDF、服务小区、邻区、事件、定位、卫星、性能、拨测集中勾选，
   默认导出到 `工程编号_测试结果_时间戳/` 批次目录，可选同时打包 ZIP；
+* PDF 测试报告按「总体概况 → 点位总览 → 逐点位详情 → 统计图表 → 室内热力图」分章，
+  热力图由导出时按楼层底图与图层实时渲染并作为附页追加；报告层只产出 HTML + `QImage`
+  资源，不直接访问数据库，测试可脱离 GUI 检查章节、空值口径与资源键；
 
 ## 设备信息与实时监测口径
 

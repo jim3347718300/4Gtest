@@ -1,0 +1,29 @@
+last known state:
+  Phone Id=0
+    mCallState=0
+    mRingingCallState=0
+    mForegroundCallState=0
+    mBackgroundCallState=0
+    mPreciseCallState=Ringing call state: 0, Foreground call state: 0, Background call state: 0, Disconnect cause: -1, Precise disconnect cause: -1
+    mCallDisconnectCause=-1
+    mCallIncomingNumber=
+    mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE), mChannelNumber=1300, duplexMode()=2, mCellBandwidths=[15000], mOperatorAlphaLong=CHINA UNICOM, mOperatorAlphaShort=CU, isManualNetworkSelection=false(automatic), getRilVoiceRadioTechnology=0(Unknown), getRilDataRadioTechnology=14(LTE), mCssIndicator=unsupported, mIsEmergencyOnly=false, isUsingCarrierAggregation=false, mArfcnRsrpBoost=0, mNetworkRegistrationInfos=[NetworkRegistrationInfo{ domain=PS transportType=WLAN registrationState=NOT_REG_OR_SEARCHING networkRegistrationState=NOT_REG_OR_SEARCHING roamingType=NOT_ROAMING accessNetworkTechnology=UNKNOWN rejectCause=0 emergencyEnabled=false availableServices=[] cellIdentity=null voiceSpecificInfo=null dataSpecificInfo=null nrState=**** rRplmn=null isUsingCarrierAggregation=false isNonTerrestrialNetwork=TERRESTRIAL satelliteTechnology=NT_RADIO_TECHNOLOGY_UNKNOWN}, NetworkRegistrationInfo{ domain=CS transportType=WWAN registrationState=IN_SERVICE networkRegistrationState=IN_SERVICE roamingType=NOT_ROAMING accessNetworkTechnology=LTE rejectCause=0 emergencyEnabled=false availableServices=[] cellIdentity=CellIdentityLte:{ mCi=139814401 mPci=42 mTac=5941 mEarfcn=1300 mBands=[3] mBandwidth=15000 mMcc=460 mMnc=01 mAlphaLong=CHINA UNICOM mAlphaShort=CU mAdditionalPlmns={} mCsgInfo=null} voiceSpecificInfo=null dataSpecificInfo=null nrState=**** rRplmn=46001 isUsingCarrierAggregation=false isNonTerrestrialNetwork=TERRESTRIAL satelliteTechnology=NT_RADIO_TECHNOLOGY_UNKNOWN}, NetworkRegistrationInfo{ domain=PS transportType=WWAN registrationState=HOME networkRegistrationState=HOME roamingType=NOT_ROAMING accessNetworkTechnology=LTE rejectCause=0 emergencyEnabled=false availableServices=[DATA,MMS] cellIdentity=CellIdentityLte:{ mCi=139814401 mPci=42 mTac=5941 mEarfcn=1300 mBands=[3] mBandwidth=15000 mMcc=460 mMnc=01 mAlphaLong=CHINA UNICOM mAlphaShort=CU mAdditionalPlmns={} mCsgInfo=null} voiceSpecificInfo=null dataSpecificInfo=android.telephony.DataSpecificRegistrationInfo :{ maxDataCalls = 16 isDcNrRestricted = false isNrAvailable = false isEnDcAvailable = false mLteAttachResultType = 1 mLteAttachExtraInfo = 0 LteVopsSupportInfo :  mVopsSupport = 2 mEmcBearerSupport = 3 } nrState=**** rRplmn=46001 isUsingCarrierAggregation=false isNonTerrestrialNetwork=TERRESTRIAL satelliteTechnology=NT_RADIO_TECHNOLOGY_UNKNOWN}], mNrFrequencyRange=0, mOperatorAlphaLongRaw=CHINA UNICOM, mOperatorAlphaShortRaw=CU, mIsDataRoamingFromRegistration=false, mIsIwlanPreferred=false, mIsUsingNonTerrestrialNetwork=false}
+    mVoiceActivationState= 0
+    mDataActivationState= 0
+    mUserMobileDataState= true
+    mSignalStrength=SignalStrength:{mCdma=CellSignalStrengthCdma: cdmaDbm=2147483647 level=0,mGsm=CellSignalStrengthGsm: rssi=2147483647 ber=2147483647 mTa=2147483647 mLevel=0,mWcdma=CellSignalStrengthWcdma: ss=2147483647 level=0,mLte=CellSignalStrengthLte: rssi=-65 rsrp=-95 rsrq=-10 rssnr=12 cqiTableIndex=2147483647 cqi=9 ta=12 level=3 parametersUseForLevel=0,mNr=CellSignalStrengthNr:{ csiRsrp = 2147483647 csiRsrq = 2147483647 ssRsrp = 2147483647 ssRsrq = 2147483647 ssSinr = 2147483647 level = 0 parametersUseForLevel = 0 timingAdvance = 2147483647 },primary=CellSignalStrengthLte}
+    mMessageWaiting=false
+    mDataActivity=0
+    mDataConnectionState=2
+    mCellIdentity=CellIdentityLte:{ mCi=139814401 mPci=42 mTac=5941 mEarfcn=1300 mBands=[3] mBandwidth=15000 mMcc=460 mMnc=01 mAlphaLong=CHINA UNICOM mAlphaShort=CU mAdditionalPlmns={} mCsgInfo=null}
+    mCellInfo=[CellInfoLte:{mRegistered=YES mTimeStamp=123456789ns mCellConnectionStatus=1 CellIdentityLte:{ mCi=139814401 mPci=42 mTac=5941 mEarfcn=1300 mBands=[3] mBandwidth=15000 mMcc=460 mMnc=01 mAdditionalPlmns={} mCsgInfo=null} CellSignalStrengthLte: rssi=-65 rsrp=-95 rsrq=-10 rssnr=12 cqiTableIndex=2147483647 cqi=9 ta=12 level=3 parametersUseForLevel=0 android.telephony.CellConfigLte :{ isEndcAvailable = false }}, CellInfoLte:{mRegistered=NO mTimeStamp=123456790ns mCellConnectionStatus=2 CellIdentityLte:{ mCi=139814402 mPci=43 mTac=5941 mEarfcn=1300 mBands=[3] mBandwidth=15000 mMcc=460 mMnc=01 mAdditionalPlmns={} mCsgInfo=null} CellSignalStrengthLte: rssi=-75 rsrp=-105 rsrq=-12 rssnr=6 cqiTableIndex=2147483647 cqi=0 ta=12 level=2 parametersUseForLevel=0 android.telephony.CellConfigLte :{ isEndcAvailable = false }}]
+    mImsCallDisconnectCause=null
+    mRadioPowerState=1
+    mTelephonyDisplayInfo=TelephonyDisplayInfo {network=LTE, overrideNetwork=NONE, isRoaming=false, isNtn=false, isSatelliteConstrainedData=false}
+    mAllowedNetworkTypeValue=316295
+  mActiveDataSubId=1
+  mDefaultSubId=1
+  mDefaultPhoneId=0
+local logs:
+  2026-12-07T10:00:00.000001 - notifyServiceStateForSubscriber: subId=1 phoneId=0 state={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE)}
+  2026-12-07T10:00:05.000002 - notifyCallStateForSubscriber: subId=1 phoneId=0 state=0 incomingNumber=

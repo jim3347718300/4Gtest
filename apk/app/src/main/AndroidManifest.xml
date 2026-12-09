@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    4G 探针：用 getAllCellInfo() 把服务小区/邻区写成 JSON，
+    同时读取最近一次定位（经纬度/精度）与 GnssStatus 卫星列表写进同一文件。
+    定位权限既用于绕过 Android 13+ 对 CellIdentity.toString() 的打码，也用于获取定位。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- 持续定位：前台服务 + 常驻通知；悬浮窗只用于显示（可选） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:label="4G探针"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <!-- 桌面入口 / 控制页：开始、停止、悬浮窗、立即写入都在手机上操作 -->
+        <activity
+            android:name=".ProbeActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 前台定位服务：只能由 ProbeActivity / 通知栏操作，PC 不负责启停 -->
+        <service
+            android:name=".ProbeService"
+            android:exported="false"
+            android:foregroundServiceType="location"
+            android:stopWithTask="false" />
+
+        <!-- 首选通道：adb 显式广播，无界面、无闪烁 -->
+        <receiver
+            android:name=".DumpReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.g4test.cellprobe.DUMP" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 兜底通道：部分 ROM 限制后台广播时，用 am start -W 前台跑一次 -->
+        <activity
+            android:name=".CellDumpActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+    </application>
+
+</manifest>

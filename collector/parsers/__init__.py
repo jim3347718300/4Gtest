@@ -1,0 +1,77 @@
+"""纯文本解析层：不碰进程、不碰数据库，方便单测与离线复算。"""
+
+from collector.parsers.cellinfo_json import (
+    CellDump,
+    CellDumpCell,
+    SubscriptionDump,
+    parse_cell_dump,
+)
+from collector.parsers.earfcn import (
+    band_from_earfcn,
+    band_label,
+    bandwidth_from_khz,
+    earfcn_to_dl_mhz,
+    earfcn_ul_from_dl,
+    nr_arfcn_to_mhz,
+    nr_band_label,
+)
+from collector.parsers.props import (
+    first_slot,
+    network_type_label,
+    parse_getprop,
+    parse_network_types,
+)
+from collector.parsers.registry import (
+    CallInfo,
+    CellIdentityInfo,
+    CellMeasurement,
+    HistoryEvent,
+    PhoneSnapshot,
+    RegistrySnapshot,
+    RegistrationInfo,
+    ServiceStateInfo,
+    SignalInfo,
+    parse_cell_identity,
+    parse_cell_info,
+    parse_history,
+    parse_registry,
+    parse_service_state,
+    parse_signal_strength,
+)
+from collector.parsers.text_utils import operator_from_plmn, to_float, to_int
+
+__all__ = [
+    "CallInfo",
+    "CellDump",
+    "CellDumpCell",
+    "CellIdentityInfo",
+    "CellMeasurement",
+    "HistoryEvent",
+    "PhoneSnapshot",
+    "RegistrySnapshot",
+    "RegistrationInfo",
+    "ServiceStateInfo",
+    "SignalInfo",
+    "SubscriptionDump",
+    "band_from_earfcn",
+    "band_label",
+    "bandwidth_from_khz",
+    "earfcn_to_dl_mhz",
+    "earfcn_ul_from_dl",
+    "first_slot",
+    "network_type_label",
+    "nr_arfcn_to_mhz",
+    "nr_band_label",
+    "operator_from_plmn",
+    "parse_cell_dump",
+    "parse_cell_identity",
+    "parse_cell_info",
+    "parse_getprop",
+    "parse_history",
+    "parse_network_types",
+    "parse_registry",
+    "parse_service_state",
+    "parse_signal_strength",
+    "to_float",
+    "to_int",
+]

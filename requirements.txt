@@ -1,0 +1,3 @@
+# 运行依赖（采集器本身只用标准库；GUI 需要 PyQt5，PDF 平面图渲染需要 pypdfium2）
+PyQt5>=5.15.2
+pypdfium2>=5.15,<6

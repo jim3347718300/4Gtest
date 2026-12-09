@@ -1,0 +1,124 @@
+{
+  "ok": true,
+  "source": "apk",
+  "version": 2,
+  "ts": 1765113000123,
+  "sdk": 37,
+  "device": "vivo V2309A",
+  "location_enabled": true,
+  "gnss": {
+    "ok": true,
+    "provider": "gps",
+    "lat": 30.123456,
+    "lon": 120.123456,
+    "alt": 12.3,
+    "accuracy": 4.0,
+    "accuracy_v": 8.0,
+    "speed": 0.0,
+    "bearing": 27.0,
+    "time": "2026-12-07 11:59:58",
+    "age_s": 2.1,
+    "visible": 20,
+    "used": 12,
+    "max_cn0": 42,
+    "mean_cn0": 32,
+    "satellites": [
+      {"constellation": "gps", "svid": 3, "cn0": 41, "elevation": 45.0, "azimuth": 123.0, "used": true},
+      {"constellation": "beidou", "svid": 12, "cn0": 38, "elevation": 60.0, "azimuth": 210.0, "used": true},
+      {"constellation": "glonass", "svid": 8, "cn0": 30, "elevation": 20.0, "azimuth": 300.0, "used": false}
+    ]
+  },
+  "permissions": {"fine_location": true, "read_phone_state": true},
+  "subs": [
+    {
+      "sub_id": 1,
+      "slot": 0,
+      "carrier": "中国移动",
+      "operator": "46000",
+      "data_rat": "LTE",
+      "voice_rat": "LTE",
+      "data_reg_state": 0,
+      "voice_reg_state": 0,
+      "channel_number": 39148,
+      "bandwidths_khz": [20000],
+      "signal": {"rsrp": -91, "rsrq": -7, "rssi": -55, "sinr": 24, "level": 4, "ta": 12},
+      "cells": [
+        {
+          "rat": "LTE",
+          "registered": true,
+          "pci": 42,
+          "ci": 139814401,
+          "tac": 32160,
+          "earfcn": 39148,
+          "bands": [40],
+          "bandwidth_khz": 20000,
+          "mcc": "460",
+          "mnc": "00",
+          "rsrp": -91,
+          "rsrq": -7,
+          "rssi": -55,
+          "sinr": 24,
+          "level": 4,
+          "ta": 12
+        },
+        {
+          "rat": "LTE",
+          "registered": false,
+          "pci": 43,
+          "earfcn": 39148,
+          "bands": [40],
+          "rsrp": -101,
+          "rsrq": -11,
+          "rssi": -63,
+          "sinr": 6,
+          "level": 2
+        },
+        {
+          "rat": "LTE",
+          "registered": false,
+          "pci": 57,
+          "earfcn": 38950,
+          "bands": [40],
+          "rsrp": -108,
+          "rsrq": -14,
+          "rssi": -70,
+          "sinr": -2,
+          "level": 1
+        }
+      ]
+    },
+    {
+      "sub_id": 2,
+      "slot": 1,
+      "carrier": "中国联通",
+      "operator": "46001",
+      "data_rat": "LTE",
+      "voice_rat": "LTE",
+      "data_reg_state": 0,
+      "voice_reg_state": 0,
+      "channel_number": 1650,
+      "bandwidths_khz": [15000],
+      "signal": {"rsrp": -105, "rsrq": -12, "rssi": -73, "sinr": 5, "level": 2, "ta": 31},
+      "cells": [
+        {
+          "rat": "LTE",
+          "registered": true,
+          "pci": 120,
+          "ci": 139814500,
+          "tac": 32161,
+          "earfcn": 1650,
+          "bands": [3],
+          "bandwidth_khz": 15000,
+          "mcc": "460",
+          "mnc": "01",
+          "rsrp": -105,
+          "rsrq": -12,
+          "rssi": -73,
+          "sinr": 5,
+          "level": 2,
+          "ta": 31
+        }
+      ]
+    }
+  ]
+}

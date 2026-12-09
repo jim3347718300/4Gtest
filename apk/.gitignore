@@ -1,0 +1,7 @@
+# 构建产物与本地环境（源码只保留 java / manifest / gradle 脚本）
+build/
+.gradle/
+local.properties
+*.iml
+.idea/
+captures/

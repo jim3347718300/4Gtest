@@ -2,6 +2,8 @@
 
 界面与数据严格分离：**页面只调用 `services/`，`services/` 只调 `db/dao/`，页面里没有一条 SQL。**
 
+> 许可：[GPL-3.0-only](../LICENSE) · 使用前请阅读根目录 [免责声明](../DISCLAIMER.md)：仅限合法授权场景，使用者自行承担合规与安全责任。
+
 ## 启动
 
 ```powershell

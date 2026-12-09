@@ -1,5 +1,7 @@
 # 4G 探针（辅助 APK）
 
+> 许可：[GPL-3.0-only](../LICENSE) · 使用前请阅读根目录 [免责声明](../DISCLAIMER.md)：仅限合法授权场景，使用者自行承担合规与安全责任。
+
 ## 为什么需要它
 
 Android 13（API 33）起，`CellIdentity.toString()` 会把 **PCI / CI / TAC / EARFCN** 统一打成
@@ -105,7 +107,9 @@ python -m collector.cli apk --uninstall
 
 ## 持续定位（1.3.0，手机端手动开启）
 
-### 为什么需要它
+#> 许可：[GPL-3.0-only](../LICENSE) · 使用前请阅读根目录 [免责声明](../DISCLAIMER.md)：仅限合法授权场景，使用者自行承担合规与安全责任。
+
+## 为什么需要它
 
 Android 10+ 的后台广播/后台进程拿不到新的定位：`getLastKnownLocation()` 可能是几分钟前的
 缓存，`GnssStatus` 也不会回调。真正让系统持续供数的是**前台服务**（

@@ -1,7 +1,13 @@
 # 第三方组件与许可（THIRD PARTY NOTICES）
 
-本软件自身代码归项目所有；下面这些第三方组件随软件一起分发（或按需安装）。
+本软件自身代码版权归项目贡献者所有，按 GPL-3.0-only 授权；下面这些第三方组件随软件一起分发（或按需安装）。
 把软件拷贝给现场 / 客户时请保留本文件，不要删除。
+
+## 本项目许可
+
+本项目自身代码版权归项目贡献者所有，按 **GNU General Public License v3.0 only（GPL-3.0-only）** 发布。完整许可文本见 [LICENSE](LICENSE)，项目版权声明见 [COPYRIGHT](COPYRIGHT)。
+
+选择 GPL-3.0-only 的原因：GUI 依赖 PyQt5，而 PyQt5 以 GPL v3 分发；将本项目以 GPLv3 兼容方式发布，才能合法分发 GUI。若需闭源分发，请向 Riverbank 购买 PyQt 商业许可，并重新评估 Qt 的许可条款。
 
 ## 1. Python
 

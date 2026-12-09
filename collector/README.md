@@ -3,6 +3,8 @@
 把手机上的 4G 射频数据拉下来，解析、聚合后写进 `survey_data.db`，落库只走
 `services/SampleResultService`（一个采样点一个事务），断点续测与失败回滚由 segment 1 保证。
 
+> 许可：[GPL-3.0-only](../LICENSE) · 使用前请阅读根目录 [免责声明](../DISCLAIMER.md)：仅限合法授权场景，使用者自行承担合规与安全责任。
+
 ## 目录
 
 ```

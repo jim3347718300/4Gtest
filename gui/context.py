@@ -19,6 +19,7 @@ from services.project_service import ProjectService
 from gui.settings import GuiSettings
 from services.query_service import QueryService
 from services.test_execution_service import TestExecutionService
+from services.trace_service import TraceCollectionService
 
 
 @dataclass
@@ -39,6 +40,7 @@ class AppContext:
     execution_service: TestExecutionService | None = None
     monitor_service: MonitorService | None = None
     analysis_service: AnalysisService | None = None
+    trace_service: TraceCollectionService | None = None
     settings: GuiSettings | None = None
 
     @property
@@ -84,6 +86,7 @@ def build_context(
         TestExecutionService.from_context(db, collect_service, base) if collect_service else None
     )
     monitor_service = MonitorService(db, device_service) if device_service is not None else None
+    trace_service = TraceCollectionService(db, collect_service=collect_service)
     return AppContext(
         db=db,
         config=base,
@@ -99,5 +102,6 @@ def build_context(
         execution_service=execution_service,
         monitor_service=monitor_service,
         analysis_service=AnalysisService(db),
+        trace_service=trace_service,
         settings=settings or GuiSettings(),
     )

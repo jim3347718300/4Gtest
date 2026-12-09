@@ -40,7 +40,15 @@ from gui.map_image import (
     qimage_from_bytes,
     rasterize,
 )
-from gui.widgets import Card, confirm, make_button, set_table_columns, show_error, show_info
+from gui.widgets import (
+    Card,
+    confirm,
+    format_coord,
+    make_button,
+    set_table_columns,
+    show_error,
+    show_info,
+)
 from gui.workers import TaskRunner
 from services.map_service import DEFAULT_LAYER_NAME
 from services.point_template_service import (
@@ -357,7 +365,7 @@ class PointPage(QWidget):
             row.addWidget(widget)
         card.add_layout(row)
 
-        self.point_table = QTableWidget(0, 5)
+        self.point_table = QTableWidget(0, 7)
         self.point_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.point_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.point_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -365,8 +373,8 @@ class PointPage(QWidget):
         self.point_table.verticalHeader().setVisible(False)
         set_table_columns(
             self.point_table,
-            ["楼层", "点位名称", "点位类型", "测试状态", "地图", "位置描述"],
-            [70, 170, 100, 80, 70, 260],
+            ["楼层", "点位名称", "点位类型", "测试状态", "地图", "GPS坐标", "位置描述"],
+            [70, 170, 100, 80, 70, 200, 240],
         )
         card.add(self.point_table)
         return card
@@ -1283,6 +1291,7 @@ class PointPage(QWidget):
                 label_of(POINT_TYPE, row["point_type"], str(row["point_type"])),
                 label_of(POINT_STATUS, row["test_status"], str(row["test_status"])),
                 "已布点" if marker is not None else "未布点",
+                format_coord(row["gnss_latitude"], row["gnss_longitude"]),
                 str(row["location_desc"] or "—"),
             ]
             for column, text in enumerate(values):
@@ -1293,8 +1302,37 @@ class PointPage(QWidget):
                     item.setForeground(QColor(_STATUS_COLORS.get(str(row["test_status"]), "#334155")))
                 if column == 4:
                     item.setForeground(QColor("#15803d" if marker is not None else "#b91c1c"))
+                if column == 5:
+                    self._decorate_gps_item(item, row)
                 self.point_table.setItem(row_index, column, item)
         self._fill_floor_table()
+
+    def _decorate_gps_item(self, item: QTableWidgetItem, row: sqlite3.Row) -> None:
+        """GPS 坐标列：有定位显示青色 + 采样时间/卫星数/精度，没定位显示灰色并说明原因。"""
+        keys = row.keys()
+        if (
+            "gnss_latitude" not in keys
+            or row["gnss_latitude"] is None
+            or row["gnss_longitude"] is None
+        ):
+            item.setForeground(QColor("#9ca3af"))
+            item.setToolTip(
+                "本点位暂无 GPS 坐标：点位测试时由手机采集"
+                "（需辅助 APK v1.2+ 且手机已定位，坐标入库后自动显示）"
+            )
+            return
+        item.setForeground(QColor("#0f766e"))
+        parts: list[str] = []
+        sample_time = row["gnss_sample_time"] if "gnss_sample_time" in keys else None
+        if sample_time:
+            parts.append(f"采样时间 {sample_time}")
+        satellites = row["gnss_satellite_count"] if "gnss_satellite_count" in keys else None
+        if satellites:
+            parts.append(f"卫星 {satellites} 颗")
+        accuracy = row["gnss_accuracy"] if "gnss_accuracy" in keys else None
+        if accuracy is not None:
+            parts.append(f"水平精度 {float(accuracy):g} m")
+        item.setToolTip(" · ".join(parts) or "已记录 GPS 坐标")
 
     def _current_point(self) -> tuple[int, sqlite3.Row] | None:
         row_index = self.point_table.currentRow()

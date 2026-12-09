@@ -35,15 +35,26 @@ class SamplePointDAO(BaseDAO):
         limit: int | None = None,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
-        sql = ["SELECT * FROM t_sample_point WHERE project_id = :pid"]
+        # 点位列表要显示「物理 GPS 坐标」：LEFT JOIN v_point_gnss（每点最新一条定位）。
+        # 坐标的唯一来源仍是 t_gnss_sample，采样点表不重复存经纬度，避免两份数据不一致。
+        # 四周照片同理只读汇总视图 v_point_photo（0~4 张），不把图片本体塞进点位表。
+        sql = [
+            "SELECT p.*, g.gnss_latitude, g.gnss_longitude, g.gnss_sample_time, "
+            "g.gnss_accuracy, g.satellite_count AS gnss_satellite_count, "
+            "ph.photo_count, ph.last_captured_at AS photo_last_time "
+            "FROM t_sample_point p "
+            "LEFT JOIN v_point_gnss g ON g.point_id = p.point_id "
+            "LEFT JOIN v_point_photo ph ON ph.point_id = p.point_id "
+            "WHERE p.project_id = :pid"
+        ]
         params: dict[str, Any] = {"pid": project_id}
         if floor is not None:
-            sql.append(" AND floor = :floor")
+            sql.append(" AND p.floor = :floor")
             params["floor"] = floor
         if status:
-            sql.append(" AND test_status = :status")
+            sql.append(" AND p.test_status = :status")
             params["status"] = status
-        sql.append(" ORDER BY point_id")
+        sql.append(" ORDER BY p.point_id")
         if limit is not None:
             sql.append(" LIMIT :limit")
             params["limit"] = int(limit)

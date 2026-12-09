@@ -77,6 +77,15 @@ class GuiSettings:
     def set_last_page(self, index: int) -> None:
         self.set_value("session/last_page", int(index))
 
+    def last_page_key(self) -> str:
+        """六模块布局下记录具体页面 key（project / points / ...）。"""
+        return str(self._settings.value("session/last_page_key", "") or "").strip()
+
+    def set_last_page_key(self, page_key: str) -> None:
+        # English: the page key is the durable format. ``last_page`` (module
+        # index) is still written for backward compatibility with older builds.
+        self.set_value("session/last_page_key", str(page_key or "").strip())
+
     # ------------------------------------------------------------------
     # 执行参数
     # ------------------------------------------------------------------

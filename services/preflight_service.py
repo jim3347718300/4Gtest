@@ -76,6 +76,7 @@ def run_preflight(
     voice_loops: int,
     ping_host: str = "",
     serial: str | None = None,
+    capture_photos: bool = False,
 ) -> PreflightReport:
     """执行一次只读自检；不抛异常，所有问题都体现在 items 中。"""
     items: list[PreflightItem] = []
@@ -152,6 +153,19 @@ def run_preflight(
                 )
             else:
                 items.append(_item("call_state", "通话状态", True, "空闲", blocking=False))
+
+    if capture_photos:
+        # 四周照片是可选步骤：失败只提醒，不阻塞（现场可以先测射频，稍后补拍）
+        photo = getattr(service, "photo_capture", None)
+        if photo is None or not hasattr(photo, "ready"):
+            items.append(_item("photos", "四周照片", False, "不可用：拍照通道未初始化", blocking=False))
+        else:
+            try:
+                ready, detail = photo.ready()
+            except Exception as exc:  # noqa: BLE001
+                items.append(_item("photos", "四周照片", False, f"检查失败：{exc}", blocking=False))
+            else:
+                items.append(_item("photos", "四周照片", bool(ready), detail, blocking=False))
 
     return PreflightReport(
         items=tuple(items),

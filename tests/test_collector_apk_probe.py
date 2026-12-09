@@ -38,19 +38,31 @@ Packages:
       android.permission.ACCESS_FINE_LOCATION
       android.permission.ACCESS_COARSE_LOCATION
       android.permission.READ_PHONE_STATE
+      android.permission.CAMERA
     install permissions:
       android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
       android.permission.ACCESS_COARSE_LOCATION: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
       android.permission.READ_PHONE_STATE: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+      android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
     runtime permissions:
       android.permission.ACCESS_FINE_LOCATION: granted=true
       android.permission.ACCESS_COARSE_LOCATION: granted=true
       android.permission.READ_PHONE_STATE: granted=true
+      android.permission.CAMERA: granted=true
 """
 
 
-def _package_text(permissions: dict[str, bool]) -> str:
+def _package_text(
+    permissions: dict[str, bool],
+    *,
+    version_code: int = 1,
+    version_name: str = "1.0.0",
+) -> str:
     head = PACKAGE_TEXT.split("    runtime permissions:")[0].rstrip("\n")
+    head = head.replace(
+        "versionCode=1 minSdk=26 targetSdk=34",
+        f"versionCode={version_code} minSdk=26 targetSdk=34",
+    ).replace("versionName=1.0.0", f"versionName={version_name}")
     lines = [head, "    runtime permissions:"]
     for name, granted in permissions.items():
         lines.append(f"      {name}: granted={'true' if granted else 'false'}")
@@ -93,6 +105,8 @@ class FakeApkClient:
         install_error: str = "",
         service_out: str = "",
         overlay_out: str = "",
+        version_code: int = 1,
+        version_name: str = "1.0.0",
     ) -> None:
         self.installed = installed
         self.permissions = dict(permissions or {name: True for name in REQUIRED_PERMISSIONS})
@@ -105,6 +119,8 @@ class FakeApkClient:
         self.install_error = install_error
         self.service_out = service_out
         self.overlay_out = overlay_out
+        self.version_code = version_code
+        self.version_name = version_name
         self.shell_timeout_s = 15.0
         self.command_timeout_s = 30.0
         self.calls: list[str] = []
@@ -115,7 +131,16 @@ class FakeApkClient:
             out = f"package:/data/app/~~abc==/{APK_PACKAGE}-xyz==/base.apk\n" if self.installed else ""
             return AdbResult(command=command, ok=True, code=0, out=out)
         if command.startswith(f"dumpsys package {APK_PACKAGE}"):
-            return AdbResult(command=command, ok=True, code=0, out=_package_text(self.permissions))
+            return AdbResult(
+                command=command,
+                ok=True,
+                code=0,
+                out=_package_text(
+                    self.permissions,
+                    version_code=self.version_code,
+                    version_name=self.version_name,
+                ),
+            )
         if command.startswith("settings get secure location_mode"):
             return AdbResult(command=command, ok=True, code=0, out=self.location_mode + "\n")
         if command.startswith("dumpsys activity services"):
@@ -167,6 +192,25 @@ class ApkStatusTest(unittest.TestCase):
         for name in REQUIRED_PERMISSIONS:
             self.assertTrue(status.permissions[name], name)
         self.assertIn("就绪", status.describe())
+
+    def test_old_apk_is_ready_but_cannot_collect_gnss(self) -> None:
+        """1.0.0 只上报小区：ready 不等于「能采坐标」，否则现场一直以为有 GPS。"""
+        status = ApkProbe(
+            FakeApkClient(version_code=1, version_name="1.0.0")
+        ).status()  # type: ignore[arg-type]
+        self.assertTrue(status.ready)
+        self.assertFalse(status.supports_gnss)
+        self.assertIn("不采集经纬度", status.describe())
+        self.assertIn("1.2.0+", status.describe())
+        self.assertFalse(status.as_dict()["supports_gnss"])
+
+    def test_new_apk_supports_gnss(self) -> None:
+        status = ApkProbe(
+            FakeApkClient(version_code=3, version_name="1.3.0")
+        ).status()  # type: ignore[arg-type]
+        self.assertTrue(status.ready)
+        self.assertTrue(status.supports_gnss)
+        self.assertNotIn("不采集经纬度", status.describe())
 
     def test_not_installed_is_not_ready(self) -> None:
         status = ApkProbe(FakeApkClient(installed=False)).status()  # type: ignore[arg-type]

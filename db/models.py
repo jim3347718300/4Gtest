@@ -92,6 +92,48 @@ OPERATOR: dict[str, str] = {
     "other": "其他",
 }
 
+# 仅用于界面/实时显示：数据库 t_project.operator 的 CHECK 仍只允许 cmcc/cucc/ctcc/other，
+# 这里补上广电（cbnet）等展示标签，避免把 46015 显示成「其他」。
+OPERATOR_DISPLAY: dict[str, str] = {
+    **OPERATOR,
+    "cbnet": "中国广电",
+}
+
+
+def operator_display_name(
+    code: str | None,
+    alpha: str | None = None,
+    plmn: str | None = None,
+    default: str = "—",
+) -> str:
+    """把运营商码 / 运营商名 / PLMN 统一成界面文字。
+
+    English: display-only conversion. ``cbnet`` may be returned here but must
+    be mapped back to ``other`` before writing ``t_project.operator``.
+
+    * ``cbnet`` -> 中国广电（只显示，不写入工程表）；
+    * 有 alpha 时优先用手机上报的名称（例如「中国广电」）；
+    * 未知运营商保留 PLMN，显示 ``其他（46015）``，不再只写「其他」；
+    * 全部缺失时返回 ``default``。
+    """
+    text = str(alpha or "").strip()
+    key = str(code or "").strip()
+    if key and key != "other":
+        label = OPERATOR_DISPLAY.get(key)
+        if label:
+            return label
+        if text:
+            return text
+        return key
+    if text:
+        return text
+    digits = "".join(ch for ch in str(plmn or "") if ch.isdigit())
+    if digits:
+        return f"其他（{digits}）" if key == "other" else digits
+    if key == "other":
+        return OPERATOR_DISPLAY["other"]
+    return default
+
 # 地图图层（schema v2）：第一版只渲染 floor/site 两种位图，cad/geo 为预留取值
 MAP_LAYER_KIND: dict[str, str] = {
     "floor": "楼层平面图",
@@ -128,6 +170,43 @@ GNSS_CONSTELLATION: dict[str, str] = {
     "galileo": "Galileo",
     "irnss": "IRNSS",
     "unknown": "未知",
+}
+
+# 点位四周照片的方向码（schema v4）：存英文码，界面/导出取中文
+PHOTO_DIRECTION: dict[str, str] = {
+    "east": "东",
+    "south": "南",
+    "west": "西",
+    "north": "北",
+}
+
+# 测试会话状态（schema v5）
+SESSION_STATUS: dict[str, str] = {
+    "running": "进行中",
+    "paused": "已暂停",
+    "finished": "已完成",
+    "aborted": "已中止",
+}
+
+# 会话/轨迹数据来源；wifi 为后续手机端自采补传预留，本轮只启用 adb
+SESSION_TRANSPORT: dict[str, str] = {
+    "adb": "ADB 采集",
+    "wifi": "WiFi 补传",
+    "manual": "手工导入",
+}
+
+TRACE_SOURCE: dict[str, str] = {
+    "adb": "ADB 采集",
+    "wifi": "WiFi 补传",
+    "manual": "手工导入",
+}
+
+# 离线地理源坐标系；image 表示仅图片、不含地理配准
+GEO_SOURCE_KIND: dict[str, str] = {
+    "wgs84": "WGS84",
+    "gcj02": "GCJ-02",
+    "bd09": "BD-09",
+    "image": "图片底图",
 }
 
 # MapService 第一版可直接接收的位图格式（TIFF 由 GUI 先转 PNG）
@@ -365,6 +444,7 @@ class RfEvent(_RowModel):
     after_pci: int | None = None
     rsrp_before: float | None = None
     sinr_before: float | None = None
+    session_id: int | None = None
 
 
 @dataclass
@@ -474,6 +554,142 @@ class GnssSatellite(_RowModel):
     azimuth: float | None = None
     used_in_fix: int | None = None
     raw_json: str | None = None
+
+
+@dataclass
+class PointPhoto(_RowModel):
+    """点位四周照片（t_point_photo）：文件相对路径 + SHA-256，不含图片本体。"""
+
+    id_field: ClassVar[str] = "photo_id"
+    photo_id: int | None = None
+    point_id: int | None = None
+    seq: int | None = None
+    direction: str | None = None
+    heading: float | None = None
+    in_range: int | None = None
+    file_path: str | None = None
+    file_name: str | None = None
+    mime_type: str | None = None
+    byte_size: int | None = None
+    image_width: int | None = None
+    image_height: int | None = None
+    sha256: str | None = None
+    captured_at: str | None = None
+    compass_ok: int | None = None
+    source: str | None = None
+    raw_json: str | None = None
+
+
+@dataclass
+class TestSession(_RowModel):
+    """测试会话（t_test_session）：一次连续测试的组织单元。"""
+
+    id_field: ClassVar[str] = "session_id"
+    session_id: int | None = None
+    project_id: int | None = None
+    session_name: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    status: str | None = None
+    transport: str | None = None
+    sample_count: int | None = None
+    remark: str | None = None
+    create_time: str | None = None
+    update_time: str | None = None
+
+
+@dataclass
+class SampleTrace(_RowModel):
+    """逐样本轨迹（t_sample_trace）：一次采样时点的扁平快照。"""
+
+    id_field: ClassVar[str] = "trace_id"
+    trace_id: int | None = None
+    session_id: int | None = None
+    project_id: int | None = None
+    point_id: int | None = None
+    sample_time: str | None = None
+    source: str | None = None
+    rsrp: float | None = None
+    rsrq: float | None = None
+    sinr: float | None = None
+    rssi: float | None = None
+    level: int | None = None
+    pci: int | None = None
+    ci: int | None = None
+    enb_id: int | None = None
+    tac: int | None = None
+    earfcn: int | None = None
+    band: str | None = None
+    bandwidth: float | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    altitude: float | None = None
+    speed: float | None = None
+    bearing: float | None = None
+    accuracy_h: float | None = None
+    accuracy_v: float | None = None
+    neighbors_json: str | None = None
+    events_json: str | None = None
+    raw_json: str | None = None
+    create_time: str | None = None
+
+
+@dataclass
+class SiteCell(_RowModel):
+    """基站工参（t_site_cell）。"""
+
+    id_field: ClassVar[str] = "site_cell_id"
+    site_cell_id: int | None = None
+    project_id: int | None = None
+    site_name: str | None = None
+    cell_name: str | None = None
+    pci: int | None = None
+    ci: int | None = None
+    enb_id: int | None = None
+    tac: int | None = None
+    earfcn: int | None = None
+    band: str | None = None
+    bandwidth: float | None = None
+    longitude: float | None = None
+    latitude: float | None = None
+    address: str | None = None
+    remark: str | None = None
+    create_time: str | None = None
+    update_time: str | None = None
+
+
+@dataclass
+class CellNeighbor(_RowModel):
+    """工参邻区关系（t_cell_neighbor）。"""
+
+    id_field: ClassVar[str] = "neighbor_id"
+    neighbor_id: int | None = None
+    site_cell_id: int | None = None
+    neighbor_pci: int | None = None
+    neighbor_ci: int | None = None
+    neighbor_earfcn: int | None = None
+    neighbor_band: str | None = None
+    rsrp: float | None = None
+    remark: str | None = None
+    create_time: str | None = None
+
+
+@dataclass
+class GeoSource(_RowModel):
+    """离线地理底图 / 坐标源（t_geo_source）。"""
+
+    id_field: ClassVar[str] = "geo_id"
+    geo_id: int | None = None
+    project_id: int | None = None
+    source_name: str | None = None
+    source_kind: str | None = None
+    file_path: str | None = None
+    url: str | None = None
+    bounds_json: str | None = None
+    transform_json: str | None = None
+    remark: str | None = None
+    create_time: str | None = None
+    update_time: str | None = None
 
 
 @dataclass(frozen=True)

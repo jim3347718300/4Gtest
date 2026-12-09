@@ -33,6 +33,14 @@ APK_ACTIVITY = f"{APK_PACKAGE}/.CellDumpActivity"
 APK_RECEIVER = f"{APK_PACKAGE}/.DumpReceiver"
 APK_ACTION = f"{APK_PACKAGE}.DUMP"
 APK_FILE = f"/sdcard/Android/data/{APK_PACKAGE}/files/cells.json"
+# APK JSON 版本 2（APK 1.2.0 / versionCode 2）才开始带 gnss 节点；
+# 1.0.0 只能上报小区：即使权限齐、定位开关打开，也拿不到经纬度/卫星。
+GNSS_MIN_VERSION_CODE = 2
+GNSS_MIN_VERSION = "1.2.0"
+# 点位四周照片（相机 + 指南针 + SHA-256）从 1.4.0 / versionCode 4 开始提供；
+# 老版本 APK 没有 PointPhotoActivity，自动测试勾选该功能会明确报「版本过低」。
+PHOTO_MIN_VERSION_CODE = 4
+PHOTO_MIN_VERSION = "1.4.0"
 # 持续定位是手机端手动开启的前台服务；PC 只读状态，绝不代启停
 SERVICE_STATE_COMMAND = f"dumpsys activity services {APK_PACKAGE}"
 OVERLAY_APPOP = "SYSTEM_ALERT_WINDOW"
@@ -54,6 +62,9 @@ REQUIRED_PERMISSIONS: tuple[str, ...] = (
     "android.permission.ACCESS_FINE_LOCATION",
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.READ_PHONE_STATE",
+    # 1.4.0 起四周照片需要相机；安装时一并授权，避免现场弹窗卡住自动测试。
+    # 老版本 APK 未声明该权限，grant 会失败但不影响既有采集能力。
+    "android.permission.CAMERA",
 )
 
 _PERMISSION_PATTERN = r"{name}:\s*granted=(true|false)"
@@ -67,7 +78,11 @@ _APPOP_MODE = re.compile(
 
 @dataclass
 class ApkStatus:
-    """辅助 APK 的可用状态（给 CLI / 界面 / raw_json.meta 用）。"""
+    """辅助 APK 的可用状态（给 CLI / 界面 / raw_json.meta 用）。
+
+    English: feature gates are version-code based. Keep ``supports_*`` in sync
+    with the APK manifest/versionCode when a new capture feature is added.
+    """
 
     installed: bool = False
     ready: bool = False
@@ -89,12 +104,24 @@ class ApkStatus:
     def missing_permissions(self) -> list[str]:
         return [name for name, granted in self.permissions.items() if not granted]
 
+    @property
+    def supports_gnss(self) -> bool:
+        """是否具备 GNSS 采集能力（1.2.0 / versionCode 2 起才有 gnss 节点）。"""
+        return self.version_code is not None and self.version_code >= GNSS_MIN_VERSION_CODE
+
+    @property
+    def supports_photo(self) -> bool:
+        """是否具备四周照片能力（1.4.0 / versionCode 4 起才有 PointPhotoActivity）。"""
+        return self.version_code is not None and self.version_code >= PHOTO_MIN_VERSION_CODE
+
     def as_dict(self) -> dict[str, object]:
         return {
             "package": self.package,
             "installed": self.installed,
             "ready": self.ready,
             "version": self.version,
+            "supports_gnss": self.supports_gnss,
+            "supports_photo": self.supports_photo,
             "location_enabled": self.location_enabled,
             "permissions": dict(self.permissions),
             "reason": self.reason,
@@ -112,7 +139,15 @@ class ApkStatus:
             if self.live_running
             else "；手机端持续定位未开启（请在手机「4G探针」点开始）"
         )
-        return f"辅助 APK 就绪（v{self.version or '?'}，pkg={self.package}）{live}"
+        text = f"辅助 APK 就绪（v{self.version or '?'}，pkg={self.package}）{live}"
+        if not self.supports_gnss:
+            text += (
+                f"；但该版本只上报小区、不采集经纬度/卫星，请升级到 {GNSS_MIN_VERSION}+"
+                f"（推荐 {PHOTO_MIN_VERSION}）"
+            )
+        if not self.supports_photo:
+            text += f"；该版本无四周照片功能，勾选拍照需升级到 {PHOTO_MIN_VERSION}+"
+        return text
 
 
 class ApkProbe:

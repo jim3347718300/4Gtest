@@ -71,6 +71,7 @@ class SampleMetrics:
     mcc: int | None = None
     mnc: str | None = None
     plmn: str | None = None
+    operator_alpha: str = ""
     call_state: int | None = None
     disconnect_cause: int | None = None
     radio_on: bool | None = None
@@ -81,7 +82,12 @@ class SampleMetrics:
 
     @property
     def operator(self) -> str | None:
-        return operator_from_plmn(self.plmn)
+        # English: some registry rows expose MCC/MNC separately but no PLMN.
+        # Reconstruct it so display and exports still identify the operator.
+        plmn = self.plmn
+        if not plmn and self.mcc is not None and self.mnc:
+            plmn = f"{self.mcc}{self.mnc}"
+        return operator_from_plmn(plmn)
 
     def as_series_row(self) -> dict[str, Any]:
         """写进 raw_json.series 的一行（只留有用字段，控制体积）。"""
@@ -178,6 +184,10 @@ def extract_metrics(
         mcc=mcc,
         mnc=mnc,
         plmn=plmn,
+        # English: alpha is display-only; it never replaces the numeric PLMN.
+        operator_alpha=(
+            phone.service.operator_alpha_long or phone.service.operator_alpha_short or ""
+        ),
         call_state=phone.call.call_state,
         disconnect_cause=phone.call.disconnect_cause,
         radio_on=(None if phone.radio_power is None else bool(phone.radio_power)),

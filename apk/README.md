@@ -23,6 +23,10 @@ Android 13（API 33）起，`CellIdentity.toString()` 会把 **PCI / CI / TAC / 
 `foregroundServiceType="location"` 常驻，锁屏 / 切换应用仍持续收到 Location 与 GnssStatus；
 PC 端只读取，不自动启停（详见下文「持续定位」）。
 
+1.4.0 起增加**点位四周照片**（`PointPhotoActivity`）：PC 拉起相机页 + 指南针，
+操作员把手机朝向东/南/西/北各拍一张，照片与 SHA-256 由 PC 拉回入库
+（详见下文「四周照片」）。该功能在自动测试里是可选项，默认关闭。
+
 控制页同时增加「服务小区」核心卡片：运营商 / PLMN、制式 / 频段 / 带宽、PCI / EARFCN、
 RSRP / RSRQ / SINR / 信号格、TAC / ECI，每 2 秒从 `cells.json` 同源数据刷新一次。
 手机端只保留这些现场最常看的信息，不重复 PC 面板的趋势图、事件列表和完整邻区表。
@@ -46,13 +50,14 @@ cd apk
 
 产物：`apk/app/build/outputs/apk/debug/app-debug.apk`
 
-仓库还附带一份当前构建产物副本 `apk/cellprobe-1.3.0.apk`，这样清理 Gradle 构建目录后，
+仓库还附带一份当前构建产物副本 `apk/cellprobe-1.4.0.apk`，这样清理 Gradle 构建目录后，
 GUI 自动安装仍能找到可用 APK；重新构建后 `find_local_apk()` 会优先使用最新的 `.apk`。
 
 > 注意：旧版 1.0.0（version 1）只上报小区，不包含 `gnss` 节点；
 > 1.2.0 有 `gnss` 节点但没有持续定位服务；需要锁屏/切应用仍保持新鲜定位时，
-> 请安装 1.3.0+。JSON `version` 仍为 2（只新增可选字段 `gnss.source`），
-> 数据库不需要迁移。
+> 请安装 1.3.0+；需要使用「四周照片」时请安装 1.4.0+。
+> cells.json 的 `version` 仍为 2（只新增可选字段 `gnss.source`），
+> 照片走独立的 photos.json（version 1），数据库 v4 只新增 `t_point_photo` 并按需自动迁移。
 
 也可以直接用 Android Studio `Open` 本目录，然后 `Build > Build Bundle(s)/APK(s) > Build APK(s)`。
 
@@ -272,6 +277,54 @@ Activity 使用 `Theme.NoDisplay`，不闪屏；因为广播在 Android 10+ 属�
 室内通常没有 GPS 卫星：JSON 里只有 `network` 定位（`accuracy` 几十米）、`satellites` 为空，
 界面显示「未采集 / 暂无卫星明细」并写明原因；到室外可见天空后会带上逐颗卫星的
 星座/编号/CN0/仰角/方位。`(0,0)` 这类哑值解析时会丢弃，不会入库。
+
+## 四周照片（1.4.0）
+
+自动测试勾选「采集四周照片」后，PC 不用系统相机，而是拉起本 APK 的 `PointPhotoActivity`
+（相机预览 + 指南针），按象限各拍一张并记录拍摄时的磁北朝向：
+
+| 顺序 | 方向 | 朝向范围 |
+| --- | --- | --- |
+| 1 | 东 | 45° ~ 135° |
+| 2 | 南 | 135° ~ 225° |
+| 3 | 西 | 225° ~ 315° |
+| 4 | 北 | 315° ~ 45°（跨正北） |
+
+* 操作员把手机转向目标方向，进入象限并稳定 0.6 秒后自动拍照；没有方向传感器或朝向不理想时
+  可点「手动拍照」，`heading` 记录实际读数（无传感器为 null），`in_range` 标记是否落在象限内；
+* 每拍一张都会更新 `files/photos.json`（PC 每秒轮询拿进度），四张齐了写 `ok=true`；
+* 照片存 `files/photos/<point_id>/<seq>_<direction>.jpg`，JSON 内附 `sha256/bytes/width/height/time`；
+* PC 端 `adb pull` 后会**重新计算 SHA-256** 入库（`t_point_photo`），手机端哈希只用于比对；
+* 点「取消」或按返回键写 `ok=false, error=操作员取消拍照`，PC 记一条「照片未完成」后继续射频采集。
+
+PC 端触发命令（`photos.json` 会先被删除，避免读到上一轮）：
+
+```text
+rm -f /sdcard/Android/data/com.g4test.cellprobe/files/photos.json
+am start -W -n com.g4test.cellprobe/.PointPhotoActivity --ei point_id 12 --es point_name "1F-大厅"
+cat /sdcard/Android/data/com.g4test.cellprobe/files/photos.json   # 每秒轮询
+```
+
+成功时 JSON 结构（手机侧写，PC 侧只读）：
+
+```json
+{
+  "ok": true, "version": 1, "point_id": 12, "point_name": "1F-大厅",
+  "compass_available": true, "total": 4, "done": 4,
+  "started": "2026-12-09 10:00:00", "updated": "2026-12-09 10:01:20",
+  "finished": "2026-12-09 10:01:20",
+  "photos": [
+    {"seq": 1, "direction": "east", "label": "东", "heading": 88.4, "in_range": true,
+     "file": "/sdcard/Android/data/com.g4test.cellprobe/files/photos/12/1_east.jpg",
+     "relative": "photos/12/1_east.jpg", "bytes": 912345,
+     "sha256": "…", "time": "2026-12-09 10:00:38", "auto": true,
+     "width": 1600, "height": 1200}
+  ]
+}
+```
+
+> 注意：相机页必须在前台且手机已解锁；ROM 若禁止后台启动 Activity，`am start` 会失败，
+> PC 端提示「无法启动手机端拍照界面」。1.3.0 及更早版本没有该 Activity，勾选拍照前需先升级。
 
 ## 安全说明
 

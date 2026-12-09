@@ -20,6 +20,8 @@ LOG_DIR = ROOT_DIR / "logs"
 PROBE_DIR = LOG_DIR / "probe_bootstrap"
 LOCAL_APK_DIR = ROOT_DIR / "apk"
 DEFAULT_DB_PATH = ROOT_DIR / "survey_data.db"
+# 点位四周照片（可选步骤）落盘目录：photos/<工程>/<楼层>/p<点位>/
+PHOTO_DIR = ROOT_DIR / "photos"
 
 _ADB_NAMES = ("adb.exe", "adb")
 
@@ -68,6 +70,9 @@ class CollectorConfig:
     db_path: Path = DEFAULT_DB_PATH
     probe_dir: Path = PROBE_DIR
     log_dir: Path = LOG_DIR
+    # 四周照片：本地目录 + 等待手机端拍完 4 张的超时（真人转动手机需要时间）
+    photo_dir: Path = PHOTO_DIR
+    photo_timeout_s: float = 240.0
     # 自动化测试参数（Ping / 速率 / 语音拨测 / 点位间隔）
     ping_host: str = "223.5.5.5"
     ping_count: int = 4
@@ -87,7 +92,7 @@ class CollectorConfig:
     def __post_init__(self) -> None:
         if self.adb_path is not None and not isinstance(self.adb_path, Path):
             object.__setattr__(self, "adb_path", Path(str(self.adb_path)))
-        for name in ("db_path", "probe_dir", "log_dir"):
+        for name in ("db_path", "probe_dir", "log_dir", "photo_dir"):
             value = getattr(self, name)
             if not isinstance(value, Path):
                 object.__setattr__(self, name, Path(str(value)))
@@ -109,6 +114,8 @@ class CollectorConfig:
             raise ValueError(f"拨测保持时长必须为正数：{self.voice_hold_s}")
         if float(self.point_interval_s) < 0:
             raise ValueError(f"点位间隔不能为负数：{self.point_interval_s}")
+        if float(self.photo_timeout_s) <= 0:
+            raise ValueError(f"四周照片超时必须为正数：{self.photo_timeout_s}")
 
     # ------------------------------------------------------------------
     # 环境变量
@@ -147,6 +154,10 @@ class CollectorConfig:
             env["voice_loops"] = _as_int(os.environ["FG_VOICE_LOOPS"], 5)
         if os.environ.get("FG_POINT_INTERVAL_S"):
             env["point_interval_s"] = _as_float(os.environ["FG_POINT_INTERVAL_S"], 3.0)
+        if os.environ.get("FG_PHOTO_DIR"):
+            env["photo_dir"] = Path(os.environ["FG_PHOTO_DIR"])
+        if os.environ.get("FG_PHOTO_TIMEOUT_S"):
+            env["photo_timeout_s"] = _as_float(os.environ["FG_PHOTO_TIMEOUT_S"], 240.0)
         env.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**env)  # type: ignore[arg-type]
 
@@ -174,6 +185,6 @@ class CollectorConfig:
         return LOCAL_APK_DIR
 
     def ensure_dirs(self) -> None:
-        """创建日志 / 原始报文目录（幂等）。"""
-        for path in (self.log_dir, self.probe_dir):
+        """创建日志 / 原始报文 / 四周照片目录（幂等）。"""
+        for path in (self.log_dir, self.probe_dir, self.photo_dir):
             path.mkdir(parents=True, exist_ok=True)

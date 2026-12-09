@@ -9,7 +9,13 @@ from pathlib import Path
 from collector.adb_client import AdbClient
 from collector.errors import CollectorError
 from collector.parsers.cellinfo_json import parse_cell_dump
-from services.device_service import DeviceService, is_wireless_serial, rsrp_quality
+from db.models import operator_display_name
+from services.device_service import (
+    DeviceService,
+    SignalSnapshot,
+    is_wireless_serial,
+    rsrp_quality,
+)
 from tests.collector_fixtures import (
     DEVICES_MULTI_TEXT,
     DEVICES_TEXT,
@@ -92,6 +98,24 @@ class DeviceScanTest(unittest.TestCase):
         profile = service.scan()[0]
         self.assertIsNone(profile.signal)
         self.assertEqual(profile.operator, "中国移动")  # 46000
+
+    def test_operator_display_handles_cbnet_and_unknown_plmn(self) -> None:
+        self.assertEqual(operator_display_name("cbnet"), "中国广电")
+        self.assertEqual(operator_display_name("other", plmn="46015"), "其他（46015）")
+        self.assertEqual(operator_display_name(None, "中国广电", "46015"), "中国广电")
+        self.assertEqual(operator_display_name("other"), "其他")
+        self.assertEqual(
+            SignalSnapshot(captured_at="2026-12-09 10:00:00", operator_code="cbnet").operator_label,
+            "中国广电",
+        )
+        self.assertEqual(
+            SignalSnapshot(
+                captured_at="2026-12-09 10:00:00",
+                operator_code="other",
+                plmn="46099",
+            ).operator_label,
+            "其他（46099）",
+        )
 
     def test_scan_wireless_device(self) -> None:
         service, _runner = make_service(

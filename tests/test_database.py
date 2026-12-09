@@ -32,6 +32,14 @@ CORE_TABLES = {
     # schema v3：GNSS 定位与卫星
     "t_gnss_sample",
     "t_gnss_satellite",
+    # schema v4：点位四周照片
+    "t_point_photo",
+    # schema v5：测试会话 / 轨迹 / 工参 / 邻区 / 地理源
+    "t_test_session",
+    "t_sample_trace",
+    "t_site_cell",
+    "t_cell_neighbor",
+    "t_geo_source",
 }
 CORE_VIEWS = {
     "v_point_serving_summary",
@@ -39,6 +47,9 @@ CORE_VIEWS = {
     "v_project_summary",
     "v_map_marker_detail",
     "v_point_gnss",
+    "v_point_photo",
+    "v_trace_session_summary",
+    "v_site_cell_detail",
 }
 
 
@@ -79,6 +90,11 @@ class SchemaTest(DatabaseTestCase):
         self.assertIn("idx_point_project_status", indexes)
         self.assertIn("idx_serving_point_time", indexes)
         self.assertIn("idx_voice_point_index", indexes)
+        self.assertIn("idx_session_project", indexes)
+        self.assertIn("idx_trace_session", indexes)
+        self.assertIn("idx_site_cell_pci", indexes)
+        self.assertIn("idx_cell_neighbor_cell", indexes)
+        self.assertIn("idx_event_session", indexes)
         trigger = self.db.query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' "
             "AND name = 'trg_project_touch_update_time'"

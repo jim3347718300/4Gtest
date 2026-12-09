@@ -6,13 +6,20 @@ import unittest
 from types import SimpleNamespace
 
 from collector.network_probe import PingResult, SpeedResult
+from collector.photo_capture import (
+    DIRECTION_ORDER,
+    CapturedPhoto,
+    PhotoCaptureResult,
+)
 from collector.voice_call import VoiceCallOutcome
 from db.dao.performance_dao import PerformanceDAO
+from db.dao.photo_dao import PointPhotoDAO
 from db.dao.serving_cell_dao import ServingCellDAO
 from db.dao.voice_call_dao import VoiceCallDAO
-from db.models import NeighborCell, ServingCell
+from db.models import PHOTO_DIRECTION, NeighborCell, ServingCell
 from services.sample_service import SampleResult, SampleResultService
 from services.test_execution_service import (
+    STAGE_PHOTO,
     STAGE_PING,
     STAGE_RF,
     STAGE_SPEED,
@@ -135,6 +142,50 @@ class FakeDialer:
         )
 
 
+class FakePhotoCapture:
+    """替身四周照片：按东/南/西/北返回 4 张，不触碰 adb。"""
+
+    def __init__(self, ok: bool = True) -> None:
+        self.ok = ok
+        self.calls: list[dict] = []
+
+    def capture(self, point_id: int, **kwargs):
+        self.calls.append({"point_id": point_id, **kwargs})
+        callback = kwargs.get("on_progress")
+        if callback is not None:
+            callback(2, 4, "已拍 2/4 张（已拍 东、南）")
+        if not self.ok:
+            return PhotoCaptureResult(
+                ok=False,
+                message="手机端拍照失败：操作员取消拍照",
+                error="操作员取消拍照",
+            )
+        photos = tuple(
+            CapturedPhoto(
+                seq=seq,
+                direction=direction,
+                label=PHOTO_DIRECTION[direction],
+                heading=90.0,
+                in_range=True,
+                file_path=f"photos/P-AUTO/1F/p{point_id}/{seq}_{direction}.jpg",
+                file_name=f"{seq}_{direction}.jpg",
+                byte_size=1024,
+                sha256=f"{seq:064x}",
+                captured_at="2026-12-09 11:00:00",
+                compass_ok=True,
+                auto=True,
+            )
+            for seq, direction in enumerate(DIRECTION_ORDER, start=1)
+        )
+        return PhotoCaptureResult(
+            ok=True,
+            message="4 张照片已保存并校验",
+            photos=photos,
+            folder=f"photos/P-AUTO/1F/p{point_id}",
+            compass_available=True,
+        )
+
+
 def quality_provider(index: int, _call: VoiceCallOutcome) -> str:
     return {1: "clear", 2: "intermittent", 3: "noisy", 4: "dropped", 5: "no_answer"}[index]
 
@@ -253,6 +304,82 @@ class ExecutionServiceTest(DatabaseTestCase):
         self.assertEqual(set(states), set(self.point_ids))
         self.assertTrue(states[self.point_ids[0]].is_complete(5))
         self.assertFalse(states[self.point_ids[1]].has_rf)
+
+    # ------------------------------------------------------------------
+    # 四周照片（可选步骤）
+    # ------------------------------------------------------------------
+    def _photo_service(self, fake: FakePhotoCapture) -> TestExecutionService:
+        return TestExecutionService(
+            self.db,
+            collect_service=self.collector,
+            network_probe=self.probe,
+            voice_dialer=self.dialer,
+            photo_capture=fake,
+        )
+
+    def test_photo_step_runs_before_rf_and_is_saved(self) -> None:
+        fake = FakePhotoCapture()
+        service = self._photo_service(fake)
+        progress = []
+        outcome = service.run_point(
+            self.point_ids[0],
+            options=TestOptions(resume=True, capture_photos=True, point_interval_s=0.0),
+            on_progress=progress.append,
+            quality_provider=quality_provider,
+        )
+        self.assertEqual(outcome.status, "done")
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(fake.calls[0]["point_id"], self.point_ids[0])
+        self.assertEqual(fake.calls[0]["project_no"], "P-AUTO")
+        self.assertEqual(PointPhotoDAO(self.db).count_by_point(self.point_ids[0]), 4)
+
+        stages = [item.stage for item in progress]
+        self.assertIn(STAGE_PHOTO, stages)
+        self.assertLess(stages.index(STAGE_PHOTO), stages.index(STAGE_RF))
+        self.assertTrue(any("已拍 2/4 张" in item.message for item in progress))
+
+        state = service.inspect(self.point_ids[0])
+        self.assertEqual(state.photo_count, 4)
+        self.assertIn("照片4/4", service.progress_text(state, 5))
+        self.assertTrue(state.is_complete(5, require_photos=True))
+
+        # 断点续测：照片已齐，第二次不再拉起手机相机
+        second = service.run_point(
+            self.point_ids[0],
+            options=TestOptions(resume=True, capture_photos=True, point_interval_s=0.0),
+            quality_provider=quality_provider,
+        )
+        self.assertEqual(second.status, "done")
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_photo_failure_does_not_block_other_steps(self) -> None:
+        fake = FakePhotoCapture(ok=False)
+        service = self._photo_service(fake)
+        outcome = service.run_point(
+            self.point_ids[0],
+            options=TestOptions(resume=True, capture_photos=True, point_interval_s=0.0),
+            quality_provider=quality_provider,
+        )
+        self.assertEqual(outcome.status, "done")
+        self.assertEqual(len(self.collector.calls), 1)
+        self.assertEqual(PointPhotoDAO(self.db).count_by_point(self.point_ids[0]), 0)
+        steps = {step.stage: step for step in outcome.steps}
+        self.assertIn(STAGE_PHOTO, steps)
+        self.assertFalse(steps[STAGE_PHOTO].ok)
+        self.assertIn("取消", steps[STAGE_PHOTO].message)
+        self.assertTrue(steps[STAGE_RF].ok)
+
+    def test_photo_option_off_never_calls_capture(self) -> None:
+        fake = FakePhotoCapture()
+        service = self._photo_service(fake)
+        outcome = service.run_point(
+            self.point_ids[0],
+            options=TestOptions(resume=True, capture_photos=False, point_interval_s=0.0),
+            quality_provider=quality_provider,
+        )
+        self.assertEqual(outcome.status, "done")
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(PointPhotoDAO(self.db).count_by_point(self.point_ids[0]), 0)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -23,6 +23,7 @@ class RfEventDAO(BaseDAO):
         "after_pci",
         "rsrp_before",
         "sinr_before",
+        "session_id",
     )
     model_cls = RfEvent
 

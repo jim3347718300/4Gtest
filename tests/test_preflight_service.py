@@ -33,10 +33,22 @@ class _FakeCollect:
         self.client = AdbClient(Path("adb.exe"), runner=runner)
 
 
+class _FakePhoto:
+    def __init__(self, ready: bool = True, detail: str = "APK v1.4.0 支持四周照片") -> None:
+        self._ready = ready
+        self._detail = detail
+        self.calls = 0
+
+    def ready(self) -> tuple[bool, str]:
+        self.calls += 1
+        return self._ready, self._detail
+
+
 class _FakeService:
     def __init__(self, runner: FakeRunner, state: int | None = 0) -> None:
         self.collect_service = _FakeCollect(runner)
         self.voice_dialer = _FakeDialer(state)
+        self.photo_capture = _FakePhoto()
 
 
 class PreflightServiceTest(unittest.TestCase):
@@ -97,6 +109,40 @@ class PreflightServiceTest(unittest.TestCase):
         report = run_preflight(None, point_count=1, call_number="10086", voice_loops=1)
         self.assertFalse(report.ok)
         self.assertEqual(report.items[0].key, "service")
+
+    def test_photo_check_runs_only_when_enabled_and_never_blocks(self) -> None:
+        service = _FakeService(FakeRunner())
+        report = run_preflight(
+            service,
+            point_count=1,
+            call_number="10086",
+            voice_loops=1,
+            ping_host="223.5.5.5",
+            capture_photos=True,
+        )
+        self.assertTrue(report.ok, report.as_text())
+        self.assertIn("photos", {item.key for item in report.items})
+        self.assertEqual(report.warnings, ())
+
+        service.photo_capture = _FakePhoto(False, "APK v1.3.0 没有拍照功能，需升级")
+        report = run_preflight(
+            service,
+            point_count=1,
+            call_number="10086",
+            voice_loops=1,
+            ping_host="223.5.5.5",
+            capture_photos=True,
+        )
+        self.assertTrue(report.ok, "四周照片失败不应阻塞自动测试")
+        self.assertIn("photos", {item.key for item in report.warnings})
+
+        report = run_preflight(
+            service,
+            point_count=1,
+            call_number="10086",
+            voice_loops=1,
+        )
+        self.assertNotIn("photos", {item.key for item in report.items})
 
     def test_ping_host_is_only_warning(self) -> None:
         service = _FakeService(FakeRunner())

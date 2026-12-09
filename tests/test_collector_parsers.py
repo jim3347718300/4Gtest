@@ -85,6 +85,8 @@ class TextUtilsTest(unittest.TestCase):
         self.assertEqual(operator_from_plmn("46000"), "cmcc")
         self.assertEqual(operator_from_plmn("46001"), "cucc")
         self.assertEqual(operator_from_plmn("46011"), "ctcc")
+        self.assertEqual(operator_from_plmn("46015"), "cbnet")
+        self.assertEqual(operator_from_plmn("46020"), "cbnet")
         self.assertEqual(operator_from_plmn("31001"), "other")
 
     def test_slice_nested_braces(self) -> None:

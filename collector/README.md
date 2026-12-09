@@ -22,8 +22,11 @@ collector/
   stats.py            均值/极值/标准差 + MAD 剔除离群点
   parsers/            纯文本解析（dumpsys registry / getprop / 频点换算）
   collect_service.py  编排：设备 -> 采样 -> 聚合 -> 提交（CLI 与界面唯一入口）
+  photo_capture.py    四周照片（可选）：拉起手机相机 + 指南针、轮询进度、adb pull、SHA-256
   cli.py              命令行
 ```
+
+运行时目录：`logs/`（日志与原始报文）、`photos/`（四周照片，按工程/楼层/点位分目录）。
 
 ## 快速开始
 
@@ -130,6 +133,24 @@ python -m collector.cli collect --project 1 --limit 20
   `overlay_allowed`（`appops get SYSTEM_ALERT_WINDOW`）；PC 不提供启停，也不改 appops；
 * CLI：`python -m collector.cli apk --live-status` 可查看运行状态；`apk --dump` 在服务运行时
   会直接返回 `source=service`，无需等 Activity 的 2 秒窗口。
+* `ApkStatus.supports_gnss`（`versionCode >= 2` / APK 1.2.0+）区分「权限就绪」与「能采坐标」：
+  1.0.0 在设备页显示「版本过低」，采集后 `warnings` 会写明「未记录 GPS 坐标」并提示升级，
+  不能再把「已就绪」当成「有经纬度」；采样点配置页与测试执行页的点位列表都带「GPS坐标」列，
+  取自 `v_point_gnss`（每点最新定位）；结果 CSV 的「纬度/经度/定位卫星数/定位时间」列可直接出报告。
+
+## 点位四周照片（可选，APK 1.4.0+）
+
+自动测试勾选「采集四周照片」时，每个点位开始前先拍 4 张现场照片（东/南/西/北），再采射频：
+
+* `collector/photo_capture.py` 负责 `rm -f photos.json` → `am start .PointPhotoActivity` →
+  每秒 `cat photos.json` 拿进度 → 四张齐了逐张 `adb pull`；
+* 朝向由手机端指南针判断（东 45°–135°、南 135°–225°、西 225°–315°、北 315°–45°），
+  朝向稳定 0.6 秒自动拍，也可手动拍；`in_range=0` 表示拍摄时朝向跑出象限；
+* PC 对拉回文件重新计算 SHA-256（不信任手机端上报值），照片存
+  `photos/<工程>/<楼层>/p<点位>_<名称>/`，路径与哈希写 `t_point_photo`
+  （schema v4，每点最多 4 行，重拍覆盖旧照片）；
+* 失败（未装 1.4.0+ / 无相机权限 / 操作员取消 / 超时）只记一条「四周照片未完成」，
+  不阻断射频 / Ping / 速率 / 拨测；结果页「四周照片」页签可查看方向、朝向、哈希并双击打开原图。
 
 ## 日志
 

@@ -79,6 +79,19 @@ class SnapshotIdentityTest(unittest.TestCase):
         self.assertEqual(make_snapshot(operator_code="other").operator_label, "其他")
         self.assertEqual(make_snapshot(operator_code="weird").operator_label, "weird")
 
+    def test_cbnet_operator_and_unknown_plmn_are_not_just_other(self) -> None:
+        snapshot = snapshot_from(
+            make_metrics(mnc="15", plmn="46015", operator_alpha="中国广电")
+        )
+        self.assertEqual(snapshot.operator_code, "cbnet")
+        self.assertEqual(snapshot.operator_label, "中国广电")
+        # rRplmn 缺失时仍能用 MCC/MNC 识别广电
+        fallback = snapshot_from(make_metrics(plmn=None, mcc=460, mnc="15"))
+        self.assertEqual(fallback.operator_code, "cbnet")
+        self.assertEqual(fallback.operator_label, "中国广电")
+        unknown = make_snapshot(operator_code="other", plmn="46099")
+        self.assertEqual(unknown.operator_label, "其他（46099）")
+
     def test_eci_text(self) -> None:
         self.assertEqual(snapshot_from(make_metrics()).eci_text, "74565（291-69）")
         self.assertEqual(make_snapshot(ci=70000).eci_text, "70000")

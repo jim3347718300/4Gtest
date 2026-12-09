@@ -87,6 +87,31 @@ class CollectServiceTest(DatabaseTestCase):
         self.assertEqual(neighbors[0]["pci"], 43)
         self.assertEqual(neighbors[0]["is_handover_candidate"], 1)
 
+    def test_sample_callback_receives_each_valid_snapshot(self) -> None:
+        """schema v5 轨迹钩子：真实采集链路每个有效样本回调一次。"""
+        runner = FakeRunner(registry_text=OPEN_REGISTRY, props_text=VIVO_PROPS)
+        project_id = self.create_project(project_no="P-CALLBACK")
+        point_id = self.add_point(project_id, "1F", "trace")
+        service = self.make_service(runner)
+        captured: list[tuple[object, list[object]]] = []
+        outcome = service.collect_point(
+            point_id,
+            count=2,
+            interval_ms=50,
+            sample_callback=lambda sample, events: captured.append((sample, list(events))),
+        )
+        self.assertEqual(outcome.valid_samples, 2)
+        self.assertEqual(len(captured), 2)
+        first, events = captured[0]
+        self.assertTrue(first.valid)
+        self.assertEqual(first.pci, 42)
+        self.assertEqual(first.ci, 139814401)
+        self.assertEqual(first.earfcn, 1300)
+        self.assertEqual(first.band, "B3")
+        self.assertEqual(len(first.neighbors), 1)
+        self.assertEqual(first.neighbors[0].pci, 43)
+        self.assertIsInstance(events, list)
+
     def test_collect_next_resumes_remaining_point(self) -> None:
         runner = FakeRunner(registry_text=VIVO_REGISTRY, props_text=VIVO_PROPS)
         project_id = self.create_project(project_no="P-004")

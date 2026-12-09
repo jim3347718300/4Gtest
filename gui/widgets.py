@@ -122,6 +122,16 @@ def clear_table(table: QTableWidget) -> None:
     table.setRowCount(0)
 
 
+def format_coord(latitude: object, longitude: object) -> str:
+    """经纬度固定 6 位小数（约 0.1m 分辨率），缺失时显示 — 而不是 0,0。"""
+    if latitude is None or longitude is None:
+        return "—"
+    try:
+        return f"{float(latitude):.6f}, {float(longitude):.6f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
 def select_row_by_data(table: QTableWidget, column: int, value: object) -> int:
     """按某列 UserRole 值选中行，返回行号（找不到返回 -1）。"""
     for row in range(table.rowCount()):
@@ -180,15 +190,20 @@ class DeviceStatusBar(QFrame):
     """主窗口顶部的常驻设备状态栏：设备 + 运营商/制式 + 实时核心指标。
 
     无论切到哪个功能页都显示，数据由 DeviceService 的后台轮询推送。
+
+    English: this widget is a passive view. It accepts already-validated
+    snapshots/coordinates and performs no database or adb access. Keeping that
+    rule lets several pages push data here without ownership conflicts.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("deviceStatusBar")
-        self.setFixedHeight(74)
+        self._location_source = ""
+        self.setFixedHeight(88)
         root = QHBoxLayout(self)
-        root.setContentsMargins(18, 8, 18, 8)
-        root.setSpacing(16)
+        root.setContentsMargins(16, 7, 16, 7)
+        root.setSpacing(10)
 
         # 左：指示灯 + 设备 + 连接方式/状态
         left = QVBoxLayout()
@@ -209,24 +224,32 @@ class DeviceStatusBar(QFrame):
         title_row.addWidget(self.link_label)
         title_row.addWidget(self.state_label)
         title_row.addStretch(1)
+        self.context_label = QLabel("未选择工程 · 未选择点位")
+        self.context_label.setObjectName("statusContext")
         self.detail_label = QLabel("请到「设备连接」页选择一台设备")
         self.detail_label.setObjectName("statusMeta")
         left.addLayout(title_row)
+        left.addWidget(self.context_label)
         left.addWidget(self.detail_label)
         root.addLayout(left, 1)
 
-        # 中：运营商 / 制式 / 频段 / PCI
+        # 中：运营商 / 制式 / 频段+PCI（合并） / 位置
         self.operator_chip = MetricChip("运营商", min_width=96)
         self.network_chip = MetricChip("网络制式", min_width=76)
-        self.band_chip = MetricChip("频段", min_width=64)
-        self.pci_chip = MetricChip("PCI", min_width=60)
-        for chip in (self.operator_chip, self.network_chip, self.band_chip, self.pci_chip):
+        self.band_chip = MetricChip("频段 / PCI", min_width=108)
+        self.location_chip = MetricChip("位置", min_width=166)
+        for chip in (
+            self.operator_chip,
+            self.network_chip,
+            self.band_chip,
+            self.location_chip,
+        ):
             root.addWidget(chip)
 
         # 右：核心信号
-        self.rsrp_chip = MetricChip("RSRP", min_width=116)
-        self.rsrq_chip = MetricChip("RSRQ", min_width=92)
-        self.sinr_chip = MetricChip("SINR", min_width=92)
+        self.rsrp_chip = MetricChip("RSRP", min_width=112)
+        self.rsrq_chip = MetricChip("RSRQ", min_width=88)
+        self.sinr_chip = MetricChip("SINR", min_width=88)
         for chip in (self.rsrp_chip, self.rsrq_chip, self.sinr_chip):
             root.addWidget(chip)
 
@@ -253,13 +276,82 @@ class DeviceStatusBar(QFrame):
         self.state_label.setText("")
         self.detail_label.setText("请到「设备连接」页选择一台设备")
         for chip in (
-            self.operator_chip, self.network_chip, self.band_chip, self.pci_chip,
-            self.rsrp_chip, self.rsrq_chip, self.sinr_chip,
+            self.operator_chip, self.network_chip, self.band_chip,
+            self.location_chip, self.rsrp_chip, self.rsrq_chip, self.sinr_chip,
         ):
             chip.set_value("—")
+        self._location_source = ""
         self.rsrp_chip.caption.setText("RSRP")
         self.time_label.setText("--:--:--")
         self.source_label.setText("等待采样")
+
+    def set_context(self, text: str) -> None:
+        """顶部第二行：工程编号 / 站点 / 楼层 / 当前点位。"""
+        self.context_label.setText(str(text or "未选择工程 · 未选择点位"))
+
+    def set_gnss(self, gnss: object | None) -> None:
+        """顶部位置块：只显示有效定位，缺失或 0,0 一律显示 —。
+
+        English: GNSS objects come from different layers (APK/registry/test
+        fixtures), so this method uses duck typing. ``0,0`` is treated as the
+        "no fix" sentinel used by several Android vendors.
+        """
+        latitude = getattr(gnss, "latitude", None)
+        longitude = getattr(gnss, "longitude", None)
+        has_fix = bool(getattr(gnss, "has_fix", False))
+        zero = True
+        try:
+            zero = abs(float(latitude)) < 1e-7 and abs(float(longitude)) < 1e-7
+        except (TypeError, ValueError):
+            zero = True
+        if not has_fix or latitude is None or longitude is None or zero:
+            self._location_source = ""
+            self.location_chip.set_value("—")
+            self.location_chip.setToolTip("当前没有有效卫星定位（室内 / 未开定位 / APK 未上报）")
+            return
+        self._location_source = "live"
+        self.location_chip.set_value(format_coord(latitude, longitude))
+        detail = [
+            f"定位：{getattr(gnss, 'provider', '') or '—'}",
+            f"精度 {getattr(gnss, 'accuracy_text', '—')}",
+            f"卫星 {getattr(gnss, 'satellite_text', '—')}",
+        ]
+        source = str(getattr(gnss, "source", "") or "")
+        if source:
+            detail.append(f"来源 {source}")
+        self.location_chip.setToolTip(" · ".join(detail))
+
+    def set_coordinate(
+        self,
+        latitude: object,
+        longitude: object,
+        *,
+        note: str = "",
+    ) -> None:
+        """显示已入库的点位坐标（没有有效坐标时不覆盖当前实时位置）。
+
+        English: ``_location_source`` records who owns the chip. A stored point
+        coordinate must never overwrite a live GNSS fix; ``clear_point_location``
+        only clears values that were written by this method.
+        """
+        if latitude is None or longitude is None:
+            return
+        try:
+            if abs(float(latitude)) < 1e-7 and abs(float(longitude)) < 1e-7:
+                return
+        except (TypeError, ValueError):
+            return
+        self._location_source = "point"
+        self.location_chip.set_value(format_coord(latitude, longitude))
+        self.location_chip.setToolTip(note or "最近一次入库的点位定位")
+
+    def clear_point_location(self) -> None:
+        """当前点位没有坐标时，清掉上一点位留下的「已入库定位」；不覆盖实时值。"""
+        if self._location_source != "point":
+            return
+        self._location_source = ""
+        self.location_chip.set_value("—")
+        self.location_chip.setToolTip("当前点位没有入库定位，等待实时卫星定位")
 
     def set_error(self, message: str) -> None:
         self.led.setStyleSheet(f"color:{signal_color(1)};")
@@ -285,8 +377,12 @@ class DeviceStatusBar(QFrame):
 
         self.operator_chip.set_value(profile.operator or "—")
         self.network_chip.set_value(profile.network_type or "—")
-        self.band_chip.set_value(signal.band if signal and signal.band else "—")
-        self.pci_chip.set_value("—" if signal is None or signal.pci is None else str(signal.pci))
+        # English: band and PCI share one chip to keep the top bar compact.
+        # Either half may be missing on masked Android 13+ devices.
+        band = signal.band if signal and signal.band else ""
+        pci = "" if signal is None or signal.pci is None else str(signal.pci)
+        band_pci = " · ".join(part for part in (band, pci) if part)
+        self.band_chip.set_value(band_pci or "—")
         self._set_signal(signal)
 
     def _set_signal(self, signal: SignalSnapshot | None) -> None:

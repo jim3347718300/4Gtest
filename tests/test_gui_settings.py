@@ -39,12 +39,14 @@ class GuiSettingsTest(unittest.TestCase):
     def test_session_and_export_dir(self) -> None:
         self.settings.set_last_project_id(42)
         self.settings.set_last_page(5)
+        self.settings.set_last_page_key("execution")
         self.settings.set_export_dir(self.path.parent / "exports")
         self.settings.sync()
 
         reloaded = GuiSettings(self.path)
         self.assertEqual(reloaded.last_project_id(), 42)
         self.assertEqual(reloaded.last_page(), 5)
+        self.assertEqual(reloaded.last_page_key(), "execution")
         self.assertEqual(reloaded.export_dir(), str(self.path.parent / "exports"))
 
     def test_splitter_and_window_geometry(self) -> None:

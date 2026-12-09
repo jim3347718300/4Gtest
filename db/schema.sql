@@ -1,8 +1,8 @@
 -- =====================================================================
 -- 4G 射频信号全量采集工具 —— SQLite 数据库初始化脚本
 -- 数据库文件：survey_data.db（随软件目录存放）
--- schema 版本：3（由 database.py 写入 PRAGMA user_version；
---               v1/v2 老库由 db/migrations.py 在启动时自动升级并保留备份）
+-- schema 版本：5（由 database.py 写入 PRAGMA user_version；
+--               v1~v4 老库由 db/migrations.py 在启动时自动升级并保留备份）
 --
 -- 设计约定：
 --   * 枚举类字段一律存英文码（见 db/models.py 的中英映射），中文只在 UI/导出层出现
@@ -192,15 +192,19 @@ CREATE TABLE IF NOT EXISTS t_rf_event (
     after_pci    INTEGER,
     rsrp_before  REAL,
     sinr_before  REAL,
+    session_id   INTEGER,                                                   -- v5：所属测试会话（可为空，兼容老事件）
     FOREIGN KEY (project_id) REFERENCES t_project(project_id)
         ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (point_id) REFERENCES t_sample_point(point_id)
+        ON DELETE SET NULL ON UPDATE CASCADE,
+    FOREIGN KEY (session_id) REFERENCES t_test_session(session_id)
         ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_event_project_time ON t_rf_event(project_id, event_time);
 CREATE INDEX IF NOT EXISTS idx_event_point        ON t_rf_event(point_id);
 CREATE INDEX IF NOT EXISTS idx_event_type         ON t_rf_event(event_type);
+CREATE INDEX IF NOT EXISTS idx_event_session      ON t_rf_event(session_id);
 
 -- =====================================================================
 -- 只读视图（界面列表 / 统计 / 导出统一从这里取数，不额外增加表）
@@ -491,5 +495,264 @@ JOIN (
      GROUP BY point_id
 ) latest ON latest.max_id = g.gnss_id;
 
+-- =====================================================================
+-- 10. 点位四周照片（schema v4 新增；自动测试里的可选步骤）
+--
+-- 现场需求：采样点除了射频/性能，还要留「东西南北」四个方向的现场照片，
+-- 便于复核点位位置、遮挡与施工环境；照片由手机端 APK 弹相机 + 指南针
+-- 按象限各拍一张（东 45°~135°、南 135°~225°、西 225°~315°、北 315°~45°），
+-- PC 端 adb pull 后重新计算 SHA-256 入库，保证照片可校验、不可抵赖。
+--
+-- 口径约定：
+--   * 一个点位最多 4 行（UNIQUE(point_id, direction)），重新采集覆盖旧照片；
+--   * 照片文件放在软件目录 photos/ 下，库里只存相对路径 + SHA-256；
+--   * 没有指南针/朝向跑出象限时仍允许拍，用 in_range=0 标记；
+--   * 未勾选「采集四周照片」时不写任何行，界面显示「未采集」。
+-- =====================================================================
 
+-- ---------------------------------------------------------------------
+-- 10.1 t_point_photo 单张方向照片（与采样点 1:N）
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_point_photo (
+    photo_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    point_id     INTEGER NOT NULL,
+    seq          INTEGER NOT NULL CHECK (seq BETWEEN 1 AND 4),              -- 拍摄顺序 1~4
+    direction    TEXT    NOT NULL
+                 CHECK (direction IN ('east','south','west','north')),     -- 东/南/西/北
+    heading      REAL    CHECK (heading IS NULL OR (heading >= 0 AND heading <= 360)),
+    in_range     INTEGER CHECK (in_range IS NULL OR in_range IN (0,1)),    -- 朝向是否落在目标象限
+    file_path    TEXT    NOT NULL,                                          -- 相对软件目录
+    file_name    TEXT    NOT NULL,
+    mime_type    TEXT    NOT NULL DEFAULT 'image/jpeg',
+    byte_size    INTEGER CHECK (byte_size IS NULL OR byte_size >= 0),
+    image_width  INTEGER,
+    image_height INTEGER,
+    sha256       TEXT    NOT NULL,                                          -- PC 端对拉回文件重算
+    captured_at  TEXT    NOT NULL,                                          -- 设备拍摄时间
+    compass_ok   INTEGER NOT NULL DEFAULT 1 CHECK (compass_ok IN (0,1)),   -- 是否有指南针数据
+    source       TEXT    NOT NULL DEFAULT 'apk',
+    raw_json     TEXT,
+    FOREIGN KEY (point_id) REFERENCES t_sample_point(point_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    UNIQUE (point_id, direction)
+);
+
+CREATE INDEX IF NOT EXISTS idx_photo_point ON t_point_photo(point_id);
+
+-- ---------------------------------------------------------------------
+-- 10.2 v_point_photo 每个点位的照片汇总（点位列表直接 JOIN）
+-- ---------------------------------------------------------------------
+CREATE VIEW IF NOT EXISTS v_point_photo AS
+SELECT
+    p.point_id,
+    COUNT(ph.photo_id)   AS photo_count,
+    MIN(ph.captured_at)  AS first_captured_at,
+    MAX(ph.captured_at)  AS last_captured_at,
+    MIN(ph.compass_ok)   AS photo_compass_ok
+FROM t_sample_point p
+LEFT JOIN t_point_photo ph ON ph.point_id = p.point_id
+GROUP BY p.point_id;
+
+
+-- =====================================================================
+-- 11. 测试会话、逐样本轨迹、基站工参与离线地理源（schema v5 新增）
+--
+-- 现场需求：
+--   * 测试过程按「会话」组织，一个工程可多次跑，轨迹按样本逐条留存；
+--   * 基站工参与邻区关系独立维护，便于 PCI/CI 回填和邻区核查；
+--   * 离线地理底图单独登记，支持 WGS84 / GCJ-02 / BD-09 坐标源。
+--
+-- 口径约定：
+--   * 轨迹表是采样时点的扁平快照，不改写 t_lte_serving_cell 等原始表；
+--   * 删除会话级联删除轨迹；删除采样点只把轨迹 point_id 置空，保留历史；
+--   * 会话 transport 预留 wifi，本轮只启用 adb。
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 11.1 t_test_session 测试会话（与工程 1:N）
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_test_session (
+    session_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id   INTEGER NOT NULL,
+    session_name TEXT    NOT NULL DEFAULT '',
+    start_time   TEXT    NOT NULL,
+    end_time     TEXT,
+    status       TEXT    NOT NULL DEFAULT 'running'
+                 CHECK (status IN ('running','paused','finished','aborted')),
+    transport    TEXT    NOT NULL DEFAULT 'adb'
+                 CHECK (transport IN ('adb','wifi','manual')),
+    sample_count INTEGER NOT NULL DEFAULT 0 CHECK (sample_count >= 0),
+    remark       TEXT,
+    create_time  TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    update_time  TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_project
+    ON t_test_session(project_id, status, start_time);
+
+-- ---------------------------------------------------------------------
+-- 11.2 t_sample_trace 逐样本轨迹（与测试会话 1:N）
+--     一条记录对应一次采样快照；neighbors_json/events_json 保留当次明细，
+--     轨迹回放和上图不再反查原始采样表。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_sample_trace (
+    trace_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id     INTEGER NOT NULL,
+    project_id     INTEGER NOT NULL,
+    point_id       INTEGER,
+    sample_time    TEXT    NOT NULL,
+    source         TEXT    NOT NULL DEFAULT 'adb',
+    rsrp           REAL,
+    rsrq           REAL,
+    sinr           REAL,
+    rssi           REAL,
+    level          INTEGER,
+    pci            INTEGER CHECK (pci IS NULL OR pci BETWEEN 0 AND 503),
+    ci             INTEGER,
+    enb_id         INTEGER,
+    tac            INTEGER,
+    earfcn         INTEGER,
+    band           TEXT,
+    bandwidth      REAL,
+    latitude       REAL    CHECK (latitude  IS NULL OR latitude  BETWEEN -90  AND 90),
+    longitude      REAL    CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+    altitude       REAL,
+    speed          REAL,
+    bearing        REAL    CHECK (bearing IS NULL OR bearing BETWEEN 0 AND 360),
+    accuracy_h     REAL,
+    accuracy_v     REAL,
+    neighbors_json TEXT,
+    events_json    TEXT,
+    raw_json       TEXT,
+    create_time    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    FOREIGN KEY (session_id) REFERENCES t_test_session(session_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    FOREIGN KEY (point_id) REFERENCES t_sample_point(point_id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_trace_session ON t_sample_trace(session_id, sample_time);
+CREATE INDEX IF NOT EXISTS idx_trace_project ON t_sample_trace(project_id, sample_time);
+CREATE INDEX IF NOT EXISTS idx_trace_point   ON t_sample_trace(point_id, sample_time);
+
+-- ---------------------------------------------------------------------
+-- 11.3 t_site_cell 基站工参库（与工程 1:N）
+--     一个小区的唯一标识按 (project_id, pci, ci) 约束，导入时可 UPSERT。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_site_cell (
+    site_cell_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id   INTEGER NOT NULL,
+    site_name    TEXT    NOT NULL DEFAULT '',
+    cell_name    TEXT    NOT NULL DEFAULT '',
+    pci          INTEGER NOT NULL CHECK (pci BETWEEN 0 AND 503),
+    ci           INTEGER NOT NULL,
+    enb_id       INTEGER,
+    tac          INTEGER,
+    earfcn       INTEGER,
+    band         TEXT,
+    bandwidth    REAL,
+    longitude    REAL    CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+    latitude     REAL    CHECK (latitude  IS NULL OR latitude  BETWEEN -90  AND 90),
+    address      TEXT,
+    remark       TEXT,
+    create_time  TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    update_time  TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    UNIQUE (project_id, pci, ci)
+);
+
+CREATE INDEX IF NOT EXISTS idx_site_cell_project ON t_site_cell(project_id);
+CREATE INDEX IF NOT EXISTS idx_site_cell_pci     ON t_site_cell(project_id, pci);
+CREATE INDEX IF NOT EXISTS idx_site_cell_ci      ON t_site_cell(ci);
+
+-- ---------------------------------------------------------------------
+-- 11.4 t_cell_neighbor 工参邻区关系（与 t_site_cell 1:N）
+--     同一小区下按 (neighbor_pci, neighbor_earfcn) 去重；整表替换时先删后插。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_cell_neighbor (
+    neighbor_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_cell_id    INTEGER NOT NULL,
+    neighbor_pci    INTEGER NOT NULL CHECK (neighbor_pci BETWEEN 0 AND 503),
+    neighbor_ci     INTEGER,
+    neighbor_earfcn INTEGER NOT NULL,
+    neighbor_band   TEXT,
+    rsrp            REAL,
+    remark          TEXT,
+    create_time     TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    FOREIGN KEY (site_cell_id) REFERENCES t_site_cell(site_cell_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    UNIQUE (site_cell_id, neighbor_pci, neighbor_earfcn)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cell_neighbor_cell ON t_cell_neighbor(site_cell_id);
+CREATE INDEX IF NOT EXISTS idx_cell_neighbor_pci  ON t_cell_neighbor(neighbor_pci);
+
+-- ---------------------------------------------------------------------
+-- 11.5 t_geo_source 离线地理底图/坐标源（与工程 1:N）
+--     source_kind 表示文件或坐标的原始坐标系，地图页统一转换到 WGS84 显示。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS t_geo_source (
+    geo_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     INTEGER NOT NULL,
+    source_name    TEXT    NOT NULL,
+    source_kind    TEXT    NOT NULL DEFAULT 'wgs84'
+                   CHECK (source_kind IN ('wgs84','gcj02','bd09','image')),
+    file_path      TEXT,
+    url            TEXT,
+    bounds_json    TEXT,
+    transform_json TEXT,
+    remark         TEXT,
+    create_time    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    update_time    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    UNIQUE (project_id, source_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_geo_source_project ON t_geo_source(project_id);
+
+-- ---------------------------------------------------------------------
+-- 11.6 v_trace_session_summary 会话汇总（会话列表 / 导出直接取数）
+-- ---------------------------------------------------------------------
+CREATE VIEW IF NOT EXISTS v_trace_session_summary AS
+SELECT
+    s.session_id,
+    s.project_id,
+    s.session_name,
+    s.start_time,
+    s.end_time,
+    s.status,
+    s.transport,
+    COUNT(t.trace_id)          AS trace_count,
+    COUNT(DISTINCT t.point_id) AS point_count,
+    MIN(t.sample_time)         AS first_sample_time,
+    MAX(t.sample_time)         AS last_sample_time,
+    ROUND(AVG(t.rsrp), 2)      AS rsrp_avg,
+    ROUND(AVG(t.sinr), 2)      AS sinr_avg,
+    s.sample_count,
+    s.remark,
+    s.create_time,
+    s.update_time
+FROM t_test_session s
+LEFT JOIN t_sample_trace t ON t.session_id = s.session_id
+GROUP BY s.session_id;
+
+-- ---------------------------------------------------------------------
+-- 11.7 v_site_cell_detail 工参 + 邻区数量（工参列表直接 JOIN）
+-- ---------------------------------------------------------------------
+CREATE VIEW IF NOT EXISTS v_site_cell_detail AS
+SELECT
+    c.*,
+    COALESCE(n.neighbor_count, 0) AS neighbor_count
+FROM t_site_cell c
+LEFT JOIN (
+    SELECT site_cell_id, COUNT(*) AS neighbor_count
+      FROM t_cell_neighbor
+     GROUP BY site_cell_id
+) n ON n.site_cell_id = c.site_cell_id;
 

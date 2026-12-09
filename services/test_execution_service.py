@@ -18,6 +18,7 @@ from typing import Any, Callable, Sequence
 
 from collector.collect_service import CollectProgress, CollectService
 from collector.config import CollectorConfig
+from collector.photo_capture import PhotoCapture
 from collector.network_probe import (
     DEFAULT_DOWN_URL,
     DEFAULT_UP_URL,
@@ -34,12 +35,14 @@ from db.dao.voice_call_dao import VoiceCallDAO
 from db.database import DatabaseManager
 from db.exceptions import RecordNotFoundError
 from db.models import POINT_STATUS, VOICE_QUALITY, VOICE_QUALITY_PROFILE, label_of, now_text
+from services.photo_service import PointPhotoService
 from services.project_service import ProjectService
 from services.query_service import QueryService
 from services.sample_service import SampleResultService
 
 logger = logging.getLogger(__name__)
 
+STAGE_PHOTO = "photo"
 STAGE_RF = "rf"
 STAGE_PING = "ping"
 STAGE_SPEED = "speed"
@@ -47,6 +50,7 @@ STAGE_VOICE = "voice"
 STAGE_DONE = "done"
 
 STAGE_LABELS: dict[str, str] = {
+    STAGE_PHOTO: "四周照片",
     STAGE_RF: "全量射频采集",
     STAGE_PING: "Ping 测试",
     STAGE_SPEED: "速率测试",
@@ -140,6 +144,8 @@ class TestOptions:
     resume: bool = True
     measure_speed: bool = True
     measure_upload: bool = True
+    # 可选：每个点位开始前拉起手机相机，按东/南/西/北各拍一张并记录 SHA-256
+    capture_photos: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +160,7 @@ class PointState:
     download_speed: float | None = None
     upload_speed: float | None = None
     voice_indices: tuple[int, ...] = ()
+    photo_count: int = 0
 
     @property
     def has_rf(self) -> bool:
@@ -167,13 +174,20 @@ class PointState:
     def speed_done(self) -> bool:
         return self.download_speed is not None
 
-    def is_complete(self, call_loops: int, *, measure_speed: bool = True) -> bool:
+    def is_complete(
+        self,
+        call_loops: int,
+        *,
+        measure_speed: bool = True,
+        require_photos: bool = False,
+    ) -> bool:
         complete = (
             self.has_rf
             and self.ping_done
             and (self.speed_done or not measure_speed)
             and {index for index in self.voice_indices if 1 <= index <= call_loops}
             == set(range(1, int(call_loops) + 1))
+            and (not require_photos or self.photo_count >= 4)
         )
         return complete
 
@@ -280,6 +294,8 @@ class TestExecutionService:
         config: CollectorConfig | None = None,
         sample_service: SampleResultService | None = None,
         default_options: TestOptions | None = None,
+        photo_capture: Any | None = None,
+        photo_service: PointPhotoService | None = None,
     ) -> None:
         self.db = db
         self.config = config or CollectorConfig.from_env()
@@ -294,6 +310,8 @@ class TestExecutionService:
         self.voice_dao = VoiceCallDAO(db)
         self.network_probe = network_probe or NullNetworkProbe()
         self.voice_dialer = voice_dialer or NullVoiceDialer()
+        self.photo_capture = photo_capture
+        self.photo_service = photo_service or PointPhotoService(db)
         self.default_options = default_options or self._options_from_config(self.config)
 
     @classmethod
@@ -307,6 +325,7 @@ class TestExecutionService:
         base = config or CollectorConfig.from_env()
         probe: Any = None
         dialer: Any = None
+        photo_capture: Any = None
         if collect_service is not None:
             client = collect_service.client
             probe = AdbNetworkProbe(
@@ -319,12 +338,15 @@ class TestExecutionService:
                 allow_host_fallback=base.speed_host_fallback,
             )
             dialer = AdbVoiceDialer(client, poll_interval_s=2.0)
+            # 四周照片与射频共用同一个 adb 连接（不额外启动 adb 进程）
+            photo_capture = PhotoCapture(client, config=base)
         return cls(
             db,
             collect_service=collect_service,
             network_probe=probe,
             voice_dialer=dialer,
             config=base,
+            photo_capture=photo_capture,
         )
 
     # ------------------------------------------------------------------
@@ -379,20 +401,22 @@ class TestExecutionService:
             download_speed=_opt_float(perf["download_speed"]) if perf is not None else None,
             upload_speed=_opt_float(perf["upload_speed"]) if perf is not None else None,
             voice_indices=tuple(int(row["call_index"]) for row in voices),
+            photo_count=self.photo_service.count_by_point(int(point_id)),
         )
 
     @staticmethod
     def progress_text(state: PointState, call_loops: int) -> str:
         loops = max(1, int(call_loops))
         voice_done = len([index for index in state.voice_indices if 1 <= index <= loops])
-        return " · ".join(
-            [
-                f"射频{'✓' if state.has_rf else '—'}",
-                f"Ping{'✓' if state.ping_done else '—'}",
-                f"速率{'✓' if state.speed_done else '—'}",
-                f"拨测{voice_done}/{loops}",
-            ]
-        )
+        parts = [
+            f"射频{'✓' if state.has_rf else '—'}",
+            f"Ping{'✓' if state.ping_done else '—'}",
+            f"速率{'✓' if state.speed_done else '—'}",
+            f"拨测{voice_done}/{loops}",
+        ]
+        if state.photo_count:
+            parts.append(f"照片{state.photo_count}/4")
+        return " · ".join(parts)
 
     def prepare_resume(self, project_id: int) -> int:
         """把上次异常退出留下的 testing 复位为 pending，返回复位数量。"""
@@ -411,6 +435,7 @@ class TestExecutionService:
                 "download_speed": None,
                 "upload_speed": None,
                 "voice_indices": [],
+                "photo_count": 0,
             }
             for row in points
         }
@@ -452,6 +477,15 @@ class TestExecutionService:
             state = states.get(int(row["point_id"]))
             if state is not None:
                 state["voice_indices"].append(int(row["call_index"]))
+        for row in self.db.query_all(
+            "SELECT ph.point_id, COUNT(*) AS cnt FROM t_point_photo ph "
+            "JOIN t_sample_point p ON p.point_id = ph.point_id "
+            "WHERE p.project_id = ? GROUP BY ph.point_id",
+            (int(project_id),),
+        ):
+            state = states.get(int(row["point_id"]))
+            if state is not None:
+                state["photo_count"] = int(row["cnt"])
         return {
             point_id: PointState(
                 point_id=point_id,
@@ -462,6 +496,7 @@ class TestExecutionService:
                 download_speed=value["download_speed"],
                 upload_speed=value["upload_speed"],
                 voice_indices=tuple(value["voice_indices"]),
+                photo_count=int(value["photo_count"]),
             )
             for point_id, value in states.items()
         }
@@ -516,7 +551,11 @@ class TestExecutionService:
                 continue
             if opts.resume and str(row["test_status"]) == "done":
                 state = self.inspect(point_id)
-                if state.is_complete(int(opts.call_loops or 1), measure_speed=opts.measure_speed):
+                if state.is_complete(
+                    int(opts.call_loops or 1),
+                    measure_speed=opts.measure_speed,
+                    require_photos=bool(opts.capture_photos),
+                ):
                     outcome = PointOutcome(
                         point_id=point_id,
                         project_id=int(row["project_id"]),
@@ -688,7 +727,11 @@ class TestExecutionService:
         self.project_service.set_point_status(point_id, "testing")
         state = self.inspect(point_id) if opts.resume else PointState(point_id=point_id)
         loops = max(1, int(opts.call_loops or 1))
-        if opts.resume and state.is_complete(loops, measure_speed=opts.measure_speed):
+        if opts.resume and state.is_complete(
+            loops,
+            measure_speed=opts.measure_speed,
+            require_photos=bool(opts.capture_photos),
+        ):
             steps.append(StepOutcome(STAGE_DONE, True, "该点位已完成，断点续测跳过"))
             self.project_service.set_point_status(point_id, "done")
             return finish("done")
@@ -696,6 +739,79 @@ class TestExecutionService:
         early = pause_or_skip()
         if early is not None:
             return early
+
+        # ------------------------------------------------------------------
+        # 0) 四周照片（可选，默认关闭）：先拍照再采射频，
+        #    中途取消也只会少一组照片，不影响后面已完成的射频/性能数据。
+        # ------------------------------------------------------------------
+        if opts.capture_photos:
+            if opts.resume and state.photo_count >= 4:
+                steps.append(
+                    StepOutcome(
+                        STAGE_PHOTO,
+                        True,
+                        f"断点续测：已有 {state.photo_count} 张四周照片，跳过拍摄",
+                        data={"skipped": True},
+                    )
+                )
+                emit(STAGE_PHOTO, "四周照片已完成，跳过", 4.0, extra={"skipped": True})
+            elif self.photo_capture is None:
+                steps.append(StepOutcome(STAGE_PHOTO, False, "四周照片不可用（adb 未连接）"))
+                emit(STAGE_PHOTO, "四周照片不可用（adb 未连接），继续射频采集", 4.0)
+            else:
+                emit(
+                    STAGE_PHOTO,
+                    "请按手机提示朝向东/南/西/北各拍一张…",
+                    2.0,
+                    extra={"done": 0, "total": 4},
+                )
+                photo_started = time.perf_counter()
+
+                def photo_progress(done: int, total: int, message: str) -> None:
+                    percent = 2.0 + 3.0 * (int(done) / max(1, int(total)))
+                    emit(
+                        STAGE_PHOTO,
+                        message,
+                        percent,
+                        extra={"done": int(done), "total": int(total)},
+                    )
+
+                try:
+                    project_row = self.project_dao.get(project_id)
+                    captured = self.photo_capture.capture(
+                        point_id,
+                        point_name=str(row["point_name"] or ""),
+                        project_no=str(project_row["project_no"]) if project_row is not None else "",
+                        floor=str(row["floor"] or ""),
+                        stop_event=control.stop_event,
+                        on_progress=photo_progress,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 照片失败不能拖垮整点测试
+                    logger.exception("四周照片采集异常：point_id=%s", point_id)
+                    steps.append(StepOutcome(STAGE_PHOTO, False, f"四周照片失败：{exc}"))
+                    emit(STAGE_PHOTO, f"四周照片失败：{exc}（继续射频采集）", 5.0)
+                else:
+                    if captured.ok:
+                        saved = self.photo_service.save_capture(point_id, captured)
+                        message = captured.summary()
+                        steps.append(
+                            StepOutcome(
+                                STAGE_PHOTO,
+                                True,
+                                message,
+                                round(time.perf_counter() - photo_started, 2),
+                                {"saved": saved, "folder": captured.folder},
+                            )
+                        )
+                        emit(STAGE_PHOTO, message, 5.0, extra={"saved": saved})
+                        state = self.inspect(point_id)
+                    else:
+                        # 未勾选以外的原因（取消 / 版本过低 / 超时）只记提示，继续测试
+                        steps.append(StepOutcome(STAGE_PHOTO, False, captured.message))
+                        emit(STAGE_PHOTO, f"{captured.message}（继续射频采集）", 5.0)
+                early = pause_or_skip()
+                if early is not None:
+                    return early
 
         # ------------------------------------------------------------------
         # 1) 全量射频采集
@@ -749,12 +865,20 @@ class TestExecutionService:
             except Exception as exc:  # noqa: BLE001 - 采集中断要保留现场
                 logger.exception("自动化测试射频采集失败：point_id=%s", point_id)
                 return fail(STAGE_RF, f"射频采集失败：{exc}")
+            rf_message = (
+                f"服务小区 {collected.serving_rows} 行 / 邻区 {collected.neighbor_rows} 行 / "
+                f"事件 {collected.event_count} 条"
+                f"（有效样本 {collected.valid_samples}/{collected.requested_samples}）"
+            )
+            # 采集告警（如「APK 版本过低、未记录 GPS 坐标」）要带到执行页，而不是只留在日志里
+            warnings = list(getattr(collected, "warnings", None) or [])
+            if warnings:
+                rf_message += f"（{'；'.join(warnings)}）"
             steps.append(
                 StepOutcome(
                     STAGE_RF,
                     True,
-                    f"服务小区 {collected.serving_rows} 行 / 邻区 {collected.neighbor_rows} 行 / "
-                    f"事件 {collected.event_count} 条（有效样本 {collected.valid_samples}/{collected.requested_samples}）",
+                    rf_message,
                     round(time.perf_counter() - rf_started, 2),
                     {"valid_samples": collected.valid_samples, "events": collected.event_count},
                 )

@@ -1,4 +1,4 @@
-"""GUI 冒烟测试：offscreen 模式构建主窗口、三个页面联动（无显示器也可运行）。
+"""GUI 冒烟测试：offscreen 模式构建主窗口、模块与页面联动（无显示器也可运行）。
 
 PyQt5 未安装时自动跳过；只验证「界面能装配 + 服务层数据能正确显示」，
 不模拟鼠标点击（避免依赖弹窗）。业务规则由 services 层单测覆盖。
@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,16 +21,24 @@ except ImportError:  # pragma: no cover
 
 from collector.adb_client import AdbClient
 from collector.config import CollectorConfig
+from collector.merge import NeighborSample, SampleMetrics
 from collector.parsers.cellinfo_json import GnssFix, GnssSatelliteInfo
+from collector.photo_capture import DIRECTION_ORDER
 from db.dao.performance_dao import PerformanceDAO
+from db.dao.photo_dao import PointPhotoDAO
 from db.dao.voice_call_dao import VoiceCallDAO
-from db.models import now_text
+from db.models import GnssSample, ServingCell, now_text
 from gui.context import build_context
+from gui.export_center import EXPORT_SPECS, ExportCenterDialog
 from gui.main_window import MainWindow
+from gui.geo_map_page import GeoMapPage
 from gui.settings import GuiSettings
+from gui.site_cell_page import SiteCellPage
+from gui.trace_page import TracePage
 from services.device_service import DeviceService
 from services.monitor_service import LiveNeighbor, LiveSnapshot
 from services.point_template_service import TemplateSet
+from services.sample_service import SampleResult, SampleResultService
 from tests.collector_fixtures import (
     DEVICES_TEXT,
     FakeRunner,
@@ -88,15 +98,190 @@ class GuiSmokeTest(DatabaseTestCase):
         self.assertTrue(self.window.point_page.init_btn.isEnabled())
         self.assertIn("将写入", self.window.point_page.preview_label.text())
 
+    def test_point_list_shows_gps_coordinate_recorded_at_test_time(self) -> None:
+        """点位列表「GPS坐标」列：展示测试时入库的物理坐标，没测过显示 —。"""
+        pid = self.create_project("P-GPS")
+        point_id = self.add_point(pid, "1F", "大堂")
+        self.window.point_page.set_project(pid)
+        table = self.window.point_page.point_table
+        self.assertEqual(table.columnCount(), 7)
+        self.assertEqual(table.horizontalHeaderItem(5).text(), "GPS坐标")
+        empty = table.item(0, 5)
+        assert empty is not None
+        self.assertEqual(empty.text(), "—")
+
+        sample_time = "2026-12-09 10:00:00"
+        SampleResultService(self.db).commit_sample_result(
+            SampleResult(
+                point_id=point_id,
+                sample_time=sample_time,
+                serving=[
+                    ServingCell(
+                        point_id=point_id,
+                        sample_time=sample_time,
+                        network_mode="LTE",
+                        pci=42,
+                        earfcn_dl=38950,
+                        band="B3",
+                        rsrp=-95.0,
+                    )
+                ],
+                gnss=GnssSample(
+                    point_id=point_id,
+                    sample_time=sample_time,
+                    provider="gps",
+                    latitude=30.123456,
+                    longitude=120.123456,
+                    accuracy_h=4.5,
+                    satellite_count=18,
+                    used_in_fix=11,
+                    source="apk",
+                ),
+            ),
+            mark_done=False,
+        )
+        self.window.point_page.refresh_points()
+        item = table.item(0, 5)
+        assert item is not None
+        self.assertEqual(item.text(), "30.123456, 120.123456")
+    def test_execution_list_shows_gps_coordinate_after_test(self) -> None:
+        """执行页点位列表同样带「GPS坐标」：测试时入库的绝对坐标直接可见，没测显示 —。"""
+        pid = self.create_project("P-EXEC-GPS")
+        point_id = self.add_point(pid, "1F", "电梯厅")
+        page = self.window.execution_page
+        page.set_project(pid)
+        self.assertEqual(page.point_table.columnCount(), 8)
+        self.assertEqual(page.point_table.horizontalHeaderItem(7).text(), "GPS坐标")
+        empty = page.point_table.item(0, 7)
+        assert empty is not None
+        self.assertEqual(empty.text(), "—")
+
+        sample_time = "2026-12-09 10:30:00"
+        SampleResultService(self.db).commit_sample_result(
+            SampleResult(
+                point_id=point_id,
+                sample_time=sample_time,
+                serving=[
+                    ServingCell(
+                        point_id=point_id,
+                        sample_time=sample_time,
+                        network_mode="LTE",
+                        pci=42,
+                        earfcn_dl=38950,
+                        band="B3",
+                        rsrp=-95.0,
+                    )
+                ],
+                gnss=GnssSample(
+                    point_id=point_id,
+                    sample_time=sample_time,
+                    provider="gps",
+                    latitude=30.123456,
+                    longitude=120.123456,
+                    accuracy_h=4.5,
+                    satellite_count=18,
+                    used_in_fix=11,
+                    source="apk",
+                ),
+            ),
+            mark_done=True,
+        )
+        page.refresh_points()
+        item = page.point_table.item(0, 7)
+        assert item is not None
+        self.assertEqual(item.text(), "30.123456, 120.123456")
+        self.assertIn("卫星 18 颗", item.toolTip())
+        self.assertIn("水平精度 4.5 m", item.toolTip())
+        self.assertIn("定位时间 2026-12-09 10:30:00", item.toolTip())
+
+        page.point_table.selectRow(0)
+        self.app.processEvents()
+        detail = page.detail_view.toPlainText()
+        self.assertIn("定位：30.123456, 120.123456", detail)
+        self.assertIn("卫星 18 颗", detail)
+        self.assertIn("定位时间 2026-12-09 10:30:00", detail)
+        self.assertEqual(
+            self.window.device_status.location_chip.value.text(), "30.123456, 120.123456"
+        )
+        self.assertIn("电梯厅", self.window.device_status.context_label.text())
+
+    def test_execution_photo_option_and_result_photo_tab(self) -> None:
+        """四周照片：执行页勾选项可保存/参与 TestOptions，结果页有只读页签。"""
+        pid = self.create_project("P-PHOTO-GUI")
+        point_id = self.add_point(pid, "1F", "大厅")
+        page = self.window.execution_page
+        page.set_project(pid)
+        self.assertFalse(page.photos_check.isChecked())
+        page.photos_check.setChecked(True)
+        page._save_settings()
+        self.assertTrue(self.context.settings.execution()["photos"])
+        self.assertTrue(page._options().capture_photos)
+        page.photos_check.setChecked(False)
+        self.assertFalse(page._options().capture_photos)
+        page._save_settings()
+        self.assertFalse(self.context.settings.execution()["photos"])
+
+        captured_at = now_text()
+        PointPhotoDAO(self.db).insert_many(
+            [
+                {
+                    "point_id": point_id,
+                    "seq": seq,
+                    "direction": direction,
+                    "heading": 90.0,
+                    "in_range": 1,
+                    "file_path": f"photos/P-PHOTO-GUI/1F/p{point_id}/{seq}_{direction}.jpg",
+                    "file_name": f"{seq}_{direction}.jpg",
+                    "byte_size": 2048,
+                    "sha256": f"{seq:064x}",
+                    "captured_at": captured_at,
+                    "compass_ok": 1,
+                }
+                for seq, direction in enumerate(DIRECTION_ORDER, start=1)
+            ]
+        )
+        page.refresh_points()
+        page.point_table.selectRow(0)
+        self.app.processEvents()
+        detail = page.detail_view.toPlainText()
+        self.assertIn("四周照片：4 张", detail)
+        self.assertIn("SHA-256", detail)
+        self.assertIn("东、南、西、北", detail)
+
+        results = self.window.results_page
+        results.set_project(pid)
+        results.refresh()
+        self.assertEqual(results.point_table.rowCount(), 1)
+        results.point_table.selectRow(0)
+        self.app.processEvents()
+        index = results.tabs.indexOf(results.photo_table)
+        self.assertGreaterEqual(index, 0)
+        self.assertEqual(results.tabs.tabText(index), "四周照片")
+        self.assertEqual(results.photo_table.rowCount(), 4)
+        first = results.photo_table.item(0, 0)
+        digest = results.photo_table.item(0, 5)
+        self.assertEqual(first.text(), "东")
+        self.assertEqual(digest.text(), f"{1:064x}")
+        self.assertEqual(results.photo_table.item(0, 4).text(), "2")
+        self.assertIn(f"{2:064x}", results.photo_table.item(1, 5).text())
+
     def test_device_scan_updates_status_bar(self) -> None:
         self.window.device_page.refresh()
         self.window.device_page.runner.wait(5000)
         self.app.processEvents()
         self.window.device_page.runner.wait(5000)  # 扫描回调里提交的 APK 自动初始化任务
         self.app.processEvents()
+        # 自动扫描定时器可能在回调后再启动一轮：等到本轮结束再断言状态文字
+        for _ in range(20):
+            if "在线" in self.window.device_page.scan_label.text():
+                break
+            self.window.device_page.runner.wait(200)
+            self.app.processEvents()
         self.assertEqual(self.window.device_page.table.rowCount(), 1)
         self.assertIn("V2309A", self.window.device_status.device_label.text())
         self.assertEqual(self.window.device_status.operator_chip.value.text(), "中国联通")
+        self.assertIn("B3", self.window.device_status.band_chip.value.text())
+        self.assertIn("42", self.window.device_status.band_chip.value.text())
         self.assertIn("dBm", self.window.device_status.rsrp_chip.value.text())
         self.assertIn("在线", self.window.device_page.scan_label.text())
         self.assertEqual(self.window.device_page.table.columnCount(), 9)
@@ -104,7 +289,9 @@ class GuiSmokeTest(DatabaseTestCase):
         apk_item = self.window.device_page.table.item(0, 8)
         self.assertIsNotNone(apk_item)
         assert apk_item is not None
-        self.assertEqual(apk_item.text(), "已就绪")
+        # 夹具是 1.0.0（只上报小区）：不能再显示「已就绪」误导现场
+        self.assertEqual(apk_item.text(), "版本过低")
+        self.assertIn("GPS", apk_item.toolTip())
 
     def test_floor_rule_and_navigation(self) -> None:
         pid = self.create_project("P-002")
@@ -112,9 +299,10 @@ class GuiSmokeTest(DatabaseTestCase):
         self.window.point_page._apply_rule()
         expected = {floor.name for floor in self.window.point_page._plan.selected}
         self.assertEqual(self.window.point_page._checked, expected)
-        self.window._switch_page(2)
-        self.assertEqual(self.window.stack.currentIndex(), 2)
-        self.assertTrue(self.window.nav_buttons[2].isChecked())
+        self.window._switch_module(1)
+        self.assertEqual(self.window.stack.currentIndex(), 1)
+        self.assertTrue(self.window.nav_buttons[1].isChecked())
+        self.assertEqual(self.window.current_page_key(), "device")
 
     def test_invalid_project_input_shows_guard(self) -> None:
         # 未选择工程时不能批量初始化
@@ -129,6 +317,12 @@ class GuiSmokeTest(DatabaseTestCase):
         self.window.execution_page.set_project(pid)
         self.assertEqual(self.window.execution_page.point_table.rowCount(), 24)
         self.assertIsNotNone(self.context.execution_service)
+        self.assertIn("P-003", self.window.device_status.context_label.text())
+        floor_index = self.window.execution_page.floor_combo.findData("1F")
+        self.assertGreater(floor_index, 0)
+        self.window.execution_page.floor_combo.setCurrentIndex(floor_index)
+        self.app.processEvents()
+        self.assertIn("1F", self.window.device_status.context_label.text())
 
         self.window.monitor_page.set_project(pid)
         self.window.monitor_page.tabs.setCurrentIndex(1)
@@ -137,10 +331,208 @@ class GuiSmokeTest(DatabaseTestCase):
         self.window.monitor_page._load_problems()
         self.assertEqual(self.window.monitor_page.problem_table.rowCount(), 0)
 
-        self.window._switch_page(3)
-        self.assertEqual(self.window.stack.currentIndex(), 3)
-        self.window._switch_page(4)
-        self.assertEqual(self.window.stack.currentIndex(), 4)
+        self.window._switch_page("execution")
+        self.assertEqual(self.window.stack.currentIndex(), 1)
+        self.assertEqual(self.window.current_page_key(), "execution")
+        self.window._switch_page("monitor")
+        self.assertEqual(self.window.stack.currentIndex(), 2)
+        self.assertEqual(self.window.current_page_key(), "monitor")
+
+    def test_module_navigation_and_shortcuts(self) -> None:
+        """6 个一级模块，页内 Tab 承载轨迹/工参/地理图，并参与工程同步。"""
+        pid = self.create_project("P-NAV6")
+        self.window._sync_project(pid)
+        self.assertEqual(len(self.window.NAV_ITEMS), 6)
+        self.assertEqual(
+            [item[0] for item in self.window.NAV_ITEMS],
+            ["工程与点位", "设备与采集", "实时分析", "轨迹与地图", "结果与导出", "工参与资料"],
+        )
+        for page_key, module_index, page in (
+            ("trace", 3, self.window.trace_page),
+            ("site", 5, self.window.site_cell_page),
+            ("geo", 3, self.window.geo_map_page),
+        ):
+            self.window._switch_page(page_key)
+            self.assertEqual(self.window.stack.currentIndex(), module_index)
+            self.assertTrue(self.window.nav_buttons[module_index].isChecked())
+            self.assertIs(self.window._page_tabs[page_key].currentWidget(), page)
+            self.assertEqual(self.window.current_page_key(), page_key)
+            self.assertEqual(page._project_id, pid)
+        self.assertTrue(self.window._shortcuts[5].key().toString().endswith("6"))
+        self.window._switch_module(0)
+        self.assertIn("Ctrl+1~6", self.window.sidebar_hint.text())
+        self.assertEqual(self.window._page_tabs["points"].count(), 2)
+        self.assertEqual(self.window._page_tabs["geo"].count(), 2)
+
+    def test_geo_map_page_registers_source_and_projects_traces(self) -> None:
+        """地理图页：登记离线底图 + 会话轨迹归一化上图（坐标转换走服务层）。"""
+        pid = self.create_project("P-GEO-GUI")
+        point_id = self.add_point(pid, "1F", "大厅")
+        trace_service = self.context.trace_service
+        session_id = trace_service.start_session(pid, "地理会话")
+        for index in range(2):
+            trace_service.record_sample(
+                session_id,
+                pid,
+                point_id,
+                SampleMetrics(
+                    index=index,
+                    captured_at=datetime(2026, 12, 9, 11, 0, index),
+                    valid=True,
+                    in_service=True,
+                    rsrp=-90.0 - index,
+                    pci=42,
+                    earfcn=1300,
+                    band="B3",
+                    gnss=GnssFix(
+                        ok=True,
+                        latitude=30.1000 + index * 0.001,
+                        longitude=120.2000 + index * 0.001,
+                    ),
+                ),
+            )
+        image_path = Path(self._tmp_dir.name) / "geo.png"
+        image_path.write_bytes(make_png(320, 200))
+
+        page = GeoMapPage(self.context)
+        self.addCleanup(page.deleteLater)
+        page.set_project(pid)
+        self.app.processEvents()
+        page._new_source()
+        page.name_edit.setText("园区底图")
+        page.kind_combo.setCurrentIndex(page.kind_combo.findData("wgs84"))
+        page.file_edit.setText(str(image_path))
+        page.bounds_edit.setText("30.0995,120.1995,30.1015,120.2015")
+        page._save_source()
+        self.app.processEvents()
+
+        self.assertEqual(page.source_table.rowCount(), 1)
+        self.assertIsNotNone(page._geo_id)
+        self.assertTrue(page.map_canvas.has_image)
+        self.assertEqual(page.map_canvas.point_count, 2)
+        self.assertIn("轨迹点 2 条", page.map_info.text())
+        self.assertEqual(page.session_combo.findData(session_id) >= 0, True)
+
+        page.session_combo.setCurrentIndex(page.session_combo.findData(session_id))
+        self.app.processEvents()
+        self.assertIn(f"会话 #{session_id}", page.map_info.text())
+        self.assertEqual(page.map_canvas.point_count, 2)
+
+    def test_site_cell_page_saves_cell_and_neighbors(self) -> None:
+        """工参页：表单保存小区 + 邻区表整组保存（校验/落库都走服务层）。"""
+        pid = self.create_project("P-SITE-GUI")
+        page = SiteCellPage(self.context)
+        self.addCleanup(page.deleteLater)
+        page.set_project(pid)
+        self.app.processEvents()
+        self.assertEqual(page.cell_table.rowCount(), 0)
+
+        values = {
+            "site_name": "A 站",
+            "cell_name": "A-1",
+            "pci": "42",
+            "ci": "139814401",
+            "earfcn": "1300",
+            "band": "B3",
+            "bandwidth": "15",
+            "latitude": "30.123456",
+            "longitude": "120.123456",
+        }
+        for key, value in values.items():
+            page.fields[key].setText(value)
+        page._save_cell()
+        self.app.processEvents()
+        self.assertEqual(page.cell_table.rowCount(), 1)
+        self.assertIsNotNone(page._cell_id)
+        self.assertEqual(page.cell_table.item(0, 0).text(), "A 站")
+        self.assertEqual(page.cell_table.item(0, 2).text(), "42")
+        self.assertIn("正在编辑", page.editor_info.text())
+
+        page._add_neighbor_row()
+        page.neighbor_table.item(0, 0).setText("43")
+        page.neighbor_table.item(0, 2).setText("1300")
+        page.neighbor_table.item(0, 3).setText("B3")
+        page._save_neighbors()
+        self.app.processEvents()
+        self.assertEqual(page.neighbor_table.rowCount(), 1)
+        self.assertEqual(page.service.list_neighbors(page._cell_id)[0]["neighbor_pci"], 43)
+        self.assertIn("邻区 1 条", page.neighbor_info.text())
+
+        page._new_cell()
+        page.fields["site_name"].setText("B 站")
+        page.fields["cell_name"].setText("B-1")
+        page.fields["pci"].setText("43")
+        page.fields["ci"].setText("139814402")
+        page._save_cell()
+        self.app.processEvents()
+        self.assertEqual(page.cell_table.rowCount(), 2)
+        self.assertEqual(page.cell_table.item(0, 7).text(), "1")
+
+    def test_trace_page_lists_session_and_replays(self) -> None:
+        """轨迹页：会话摘要 + 轨迹表 + 滑块回放（直接构建页面，不依赖主窗口导航）。"""
+        pid = self.create_project("P-TRACE-GUI")
+        point_id = self.add_point(pid, "1F", "大厅")
+        service = self.context.trace_service
+        self.assertIsNotNone(service)
+        session_id = service.start_session(pid, "GUI 轨迹会话")
+        for index in range(3):
+            service.record_sample(
+                session_id,
+                pid,
+                point_id,
+                SampleMetrics(
+                    index=index,
+                    captured_at=datetime(2026, 12, 9, 10, 0, index),
+                    valid=True,
+                    in_service=True,
+                    rsrp=-90.0 - index,
+                    rsrq=-10.0,
+                    sinr=12.0,
+                    pci=42,
+                    ci=139814401,
+                    earfcn=1300,
+                    band="B3",
+                    gnss=GnssFix(
+                        ok=True,
+                        latitude=30.1 + index * 1e-5,
+                        longitude=120.2 + index * 1e-5,
+                    ),
+                    neighbors=[NeighborSample(pci=43, earfcn=1300, rsrp=-105.0)],
+                ),
+            )
+
+        page = TracePage(self.context)
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.stop)
+        page.set_project(pid)
+        self.app.processEvents()
+
+        index = page.session_combo.findData(session_id)
+        self.assertGreaterEqual(index, 0)
+        page.session_combo.setCurrentIndex(index)
+        self.app.processEvents()
+        self.assertEqual(page.trace_table.rowCount(), 3)
+        self.assertEqual(page.playback_canvas.point_count, 3)
+        self.assertEqual(page.session_combo.currentData(), session_id)
+        self.assertIn("3 条", page.session_combo.currentText())
+        self.assertIn("轨迹 3 条", page.session_info.text())
+        self.assertTrue(page.pause_btn.isEnabled())
+        self.assertTrue(page.collect_btn.isEnabled())
+
+        page.trace_table.selectRow(2)
+        self.app.processEvents()
+        self.assertEqual(page.playback_slider.value(), 2)
+        self.assertEqual(page.playback_canvas.current_index, 2)
+        self.assertIn("第 3/3 条", page.replay_position.text())
+        self.assertIn("RSRP -92 dBm", page.replay_detail.text())
+        self.assertIn("30.10002", page.replay_detail.text())
+
+        page._step_playback(-1)
+        self.assertEqual(page.playback_slider.value(), 1)
+        self.assertEqual(page.playback_canvas.current_index, 1)
+        page._toggle_playback()
+        self.assertTrue(page.play_btn.text() in ("播放", "暂停"))
+        page._stop_playback()
 
     def test_execution_map_syncs_with_point_list(self) -> None:
         """执行页地图只读：点图=选中列表行，选中列表行=高亮标记。"""
@@ -196,8 +588,8 @@ class GuiSmokeTest(DatabaseTestCase):
     def test_session_restore_across_windows(self) -> None:
         pid = self.create_project("P-RESTORE")
         self.context.point_service.initialize(pid, ["1F"], TemplateSet())
-        self.window._sync_project(pid, switch_to=3)
-        self.assertEqual(self.window.stack.currentIndex(), 3)
+        self.window._sync_project(pid, switch_to="execution")
+        self.assertEqual(self.window.stack.currentIndex(), 1)
         settings_path = self.context.settings.path
         self.window.close()
         self.app.processEvents()
@@ -213,7 +605,8 @@ class GuiSmokeTest(DatabaseTestCase):
         second = MainWindow(context)
         self.addCleanup(second.close)
         self.addCleanup(self.app.processEvents)
-        self.assertEqual(second.stack.currentIndex(), 3)
+        self.assertEqual(second.stack.currentIndex(), 1)
+        self.assertEqual(second.current_page_key(), "execution")
         self.assertEqual(second.execution_page._project_id, pid)
         self.assertEqual(second.results_page.project_combo.currentData(), pid)
 
@@ -224,7 +617,8 @@ class GuiSmokeTest(DatabaseTestCase):
         page.set_project(pid)
         self.assertEqual(page.tabs.count(), 2)
         self.assertEqual(page.tabs.tabText(1), "地图布点")
-        self.assertEqual(page.point_table.columnCount(), 6)
+        self.assertEqual(page.point_table.columnCount(), 7)
+        self.assertEqual(page.point_table.horizontalHeaderItem(5).text(), "GPS坐标")
         self.assertEqual(page.marker_table.rowCount(), 12)
         self.assertFalse(page.map_replace_btn.isEnabled())
 
@@ -328,14 +722,41 @@ class GuiSmokeTest(DatabaseTestCase):
         self.assertEqual(self.window.point_page._project_id, pid)
         self.assertEqual(self.window.monitor_page._project_id, pid)
         self.assertEqual(self.window.results_page.project_combo.currentData(), pid)
-        self.window._switch_page(5)
-        self.assertEqual(self.window.stack.currentIndex(), 5)
+        self.window._switch_page("results")
+        self.assertEqual(self.window.stack.currentIndex(), 4)
         self.assertEqual(self.window.results_page.point_table.rowCount(), 12)
         self.assertEqual(self.window.results_page.voice_table.rowCount(), 1)
         self.assertIn("P-004", self.window.results_page.summary_label.text())
-        self.assertTrue(self.window.results_page.export_pdf_btn.isEnabled())
+        self.assertTrue(self.window.results_page.export_center_btn.isEnabled())
         self.assertEqual(len(self.window.NAV_ITEMS), 6)
         self.assertEqual(len(self.window._shortcuts), 11)
+
+    def test_export_center_batches_csv_to_timestamped_folder(self) -> None:
+        """导出中心：勾选多项 -> 同一批次目录 -> 文件名稳定、内容可读。"""
+        pid = self.create_project("P-EXPORT")
+        self.context.point_service.initialize(pid, ["1F"], TemplateSet())
+        self.assertEqual(len(EXPORT_SPECS), 9)
+        export_root = Path(self._tmp_dir.name) / "exports"
+        dialog = ExportCenterDialog(
+            self.context,
+            pid,
+            preselected=("summary", "serving"),
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog.directory_edit.setText(str(export_root))
+        dialog.open_check.setChecked(False)
+        self.assertEqual(len(dialog._selected_specs()), 2)
+        with patch("gui.export_center.show_info"), patch("gui.export_center.show_error"):
+            dialog._run()
+        self.assertIsNotNone(dialog.exported_dir)
+        assert dialog.exported_dir is not None
+        self.assertTrue((dialog.exported_dir / "点位汇总.csv").is_file())
+        self.assertTrue((dialog.exported_dir / "服务小区明细.csv").is_file())
+        self.assertGreaterEqual(dialog.exported_rows, 12)
+        text = (dialog.exported_dir / "点位汇总.csv").read_text(encoding="utf-8-sig")
+        self.assertIn("工程编号", text)
+        self.assertIn("P-EXPORT", text)
+        self.assertEqual(str(export_root), self.context.settings.export_dir())
 
     def test_device_info_tabs_and_live_monitor_tiles(self) -> None:
         page = self.window.device_page
@@ -419,6 +840,9 @@ class GuiSmokeTest(DatabaseTestCase):
             LiveSnapshot(serial="ABC123", captured_at="2026-12-08 14:46:24", gnss=gnss)
         )
         self.assertEqual(monitor.gnss_coord.text(), "30.123456, 120.123456")
+        self.assertEqual(
+            self.window.device_status.location_chip.value.text(), "30.123456, 120.123456"
+        )
         self.assertEqual(monitor.gnss_tiles["satellite"].value.text(), "12/20")
         self.assertIn("dBHz", monitor.gnss_tiles["cn0"].value.text())
         self.assertEqual(monitor.gnss_table.rowCount(), 2)
@@ -432,6 +856,7 @@ class GuiSmokeTest(DatabaseTestCase):
             LiveSnapshot(serial="ABC123", captured_at="2026-12-08 14:46:26")
         )
         self.assertEqual(monitor.gnss_coord.text(), "—")
+        self.assertEqual(self.window.device_status.location_chip.value.text(), "—")
         self.assertEqual(monitor.gnss_table.rowCount(), 1)
         hint = monitor.gnss_table.item(0, 0)
         self.assertIsNotNone(hint)

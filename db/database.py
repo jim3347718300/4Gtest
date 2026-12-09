@@ -26,7 +26,7 @@ from db.exceptions import DatabaseError, SchemaVersionError
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 DB_FILENAME = "survey_data.db"
 _SCHEMA_FILE = Path(__file__).resolve().with_name("schema.sql")
 _LOCK_RETRIES = 3

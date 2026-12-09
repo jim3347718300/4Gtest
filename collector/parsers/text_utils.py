@@ -140,7 +140,14 @@ def norm_plmn(value: str | None) -> tuple[int | None, str | None]:
 
 
 def operator_from_plmn(plmn: str | None) -> str | None:
-    """PLMN -> project 枚举 cmcc/cucc/ctcc/other。"""
+    """PLMN -> cmcc/cucc/ctcc/cbnet/other。
+
+    其中 ``cbnet``（中国广电）只用于界面显示，不写入 ``t_project.operator``
+    的 CHECK 枚举；工程表仍只接受 cmcc/cucc/ctcc/other。
+
+    English: this is a display-code resolver, not a persistence enum. Do not
+    feed ``cbnet`` into a project row without mapping it to ``other``.
+    """
     mcc, mnc = norm_plmn(plmn)
     if mcc != 460 or mnc is None:
         return "other" if mcc else None
@@ -150,4 +157,7 @@ def operator_from_plmn(plmn: str | None) -> str | None:
         return "cucc"
     if mnc in {"03", "05", "11"}:
         return "ctcc"
+    if mnc in {"15", "20"}:
+        # 中国广电（46015 / 46020）。只用于显示，不写入 t_project.operator。
+        return "cbnet"
     return "other"

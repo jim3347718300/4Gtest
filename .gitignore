@@ -28,6 +28,9 @@ gui_stderr.log
 gui_start_error.log
 gui_pid.txt
 
+# 点位四周照片（运行时生成，可随工程拷贝，但不进版本库）
+photos/
+
 # ---------------------------------------------------------------------------
 # 构建 / 虚拟环境
 # ---------------------------------------------------------------------------
@@ -47,4 +50,5 @@ apk/.gradle/
 apk/local.properties
 apk/*.apk
 !apk/cellprobe-1.3.0.apk
+!apk/cellprobe-1.4.0.apk
 apk/cellprobe-panel.png

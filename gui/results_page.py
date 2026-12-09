@@ -1,11 +1,14 @@
-"""结果与报告页：工程汇总、点位结果、明细查看、CSV / PDF 导出。
+"""结果与导出页：工程汇总、点位结果、明细查看、导出中心（CSV / PDF）。
 
 页面只读：所有查询都经 ``QueryService``，导出列定义在 ``gui.exporters``。
+
+English boundary: this page must not gain per-file export buttons. Every CSV
+or PDF entry goes through ``ExportCenterDialog`` so batch naming, ZIP packing
+and error isolation stay in one place.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from PyQt5.QtCore import Qt, QUrl, pyqtSignal
@@ -13,7 +16,6 @@ from PyQt5.QtGui import QColor, QDesktopServices
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QFileDialog,
     QHBoxLayout,
     QLabel,
     QSplitter,
@@ -24,22 +26,27 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from db.models import CALL_RESULT, EVENT_TYPE, GNSS_CONSTELLATION, POINT_STATUS, PROJECT_STATUS, label_of
-from gui.context import AppContext
-from gui.exporters import (
-    build_report_html,
-    export_event_csv,
-    export_gnss_csv,
-    export_gnss_satellite_csv,
-    export_neighbor_csv,
-    export_performance_csv,
-    export_serving_csv,
-    export_summary_csv,
-    export_voice_csv,
-    timestamp_name,
-    write_pdf_report,
+from collector.config import ROOT_DIR
+from db.models import (
+    CALL_RESULT,
+    EVENT_TYPE,
+    GNSS_CONSTELLATION,
+    PHOTO_DIRECTION,
+    POINT_STATUS,
+    PROJECT_STATUS,
+    label_of,
 )
-from gui.widgets import Card, make_button, select_row_by_data, set_table_columns, show_error, show_info
+from gui.context import AppContext
+from gui.export_center import ExportCenterDialog
+from gui.export_paths import open_export_dir
+from gui.widgets import (
+    Card,
+    format_coord,
+    make_button,
+    select_row_by_data,
+    set_table_columns,
+    show_error,
+)
 from services.analysis_service import AnalysisService
 
 _STATUS_COLORS = {
@@ -60,13 +67,7 @@ def _fmt(value: Any, unit: str = "") -> str:
 
 
 def _coord_text(latitude: Any, longitude: Any) -> str:
-    """经纬度固定 6 位小数（约 0.1m 分辨率），缺失时显示 — 而不是 0,0。"""
-    if latitude is None or longitude is None:
-        return "—"
-    try:
-        return f"{float(latitude):.6f}, {float(longitude):.6f}"
-    except (TypeError, ValueError):
-        return "—"
+    return format_coord(latitude, longitude)
 
 
 class ResultsPage(QWidget):
@@ -96,9 +97,9 @@ class ResultsPage(QWidget):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
 
-        title = QLabel("结果与报告")
+        title = QLabel("结果与导出")
         title.setObjectName("sectionTitle")
-        subtitle = QLabel("工程汇总 / 点位结果 / 服务小区与邻区明细 / 语音拨测 / CSV 与 PDF 导出")
+        subtitle = QLabel("工程汇总 / 点位结果 / 明细查看；CSV 与 PDF 统一从「导出中心」批量导出")
         subtitle.setObjectName("sectionSub")
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
@@ -132,39 +133,13 @@ class ResultsPage(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.export_summary_btn = make_button("导出点位 CSV", primary=True)
-        self.export_summary_btn.clicked.connect(self._export_summary)
-        self.export_serving_btn = make_button("导出服务小区明细 CSV")
-        self.export_serving_btn.clicked.connect(self._export_serving)
-        self.export_neighbor_btn = make_button("导出邻区 CSV")
-        self.export_neighbor_btn.clicked.connect(self._export_neighbor)
-        self.export_event_btn = make_button("导出事件 CSV")
-        self.export_event_btn.clicked.connect(self._export_event)
-        self.export_gnss_btn = make_button("导出定位 CSV")
-        self.export_gnss_btn.clicked.connect(self._export_gnss)
-        self.export_satellite_btn = make_button("导出卫星 CSV")
-        self.export_satellite_btn.clicked.connect(self._export_satellite)
-        self.export_voice_btn = make_button("导出拨测 CSV")
-        self.export_voice_btn.clicked.connect(self._export_voice)
-        self.export_perf_btn = make_button("导出性能 CSV")
-        self.export_perf_btn.clicked.connect(self._export_performance)
-        self.export_pdf_btn = make_button("导出 PDF 报告", primary=True)
-        self.export_pdf_btn.clicked.connect(self._export_pdf)
+        self.export_center_btn = make_button("导出中心…", primary=True)
+        self.export_center_btn.setToolTip("批量导出点位、射频、定位、性能、拨测与 PDF 报告")
+        self.export_center_btn.clicked.connect(self._open_export_center)
         self.open_dir_btn = make_button("打开导出目录")
         self.open_dir_btn.clicked.connect(self._open_export_dir)
-        for widget in (
-            self.export_summary_btn,
-            self.export_serving_btn,
-            self.export_neighbor_btn,
-            self.export_event_btn,
-            self.export_gnss_btn,
-            self.export_satellite_btn,
-            self.export_voice_btn,
-            self.export_perf_btn,
-            self.export_pdf_btn,
-            self.open_dir_btn,
-        ):
-            actions.addWidget(widget)
+        actions.addWidget(self.export_center_btn)
+        actions.addWidget(self.open_dir_btn)
         actions.addStretch(1)
         root.addLayout(actions)
 
@@ -235,10 +210,17 @@ class ResultsPage(QWidget):
             ["星座", "卫星编号", "CN0(dBHz)", "仰角(°)", "方位(°)", "参与定位", "采样时间"],
             [80, 80, 90, 76, 76, 80, 150],
         )
+        # 四周照片：只读展示方向 / 航向 / SHA-256，双击用系统看图工具打开
+        self.photo_table = self._make_table(
+            ["方向", "航向(°)", "象限内", "拍摄时间", "大小(KB)", "SHA-256", "文件"],
+            [56, 76, 64, 150, 76, 300, 240],
+        )
+        self.photo_table.cellDoubleClicked.connect(self._open_photo)
         self.tabs.addTab(self.serving_table, "服务小区")
         self.tabs.addTab(self.neighbor_table, "邻区")
         self.tabs.addTab(self.gnss_table, "卫星定位")
         self.tabs.addTab(self.satellite_table, "卫星明细")
+        self.tabs.addTab(self.photo_table, "四周照片")
         self.tabs.addTab(self.performance_table, "性能")
         self.tabs.addTab(self.voice_table, "语音拨测")
         self.tabs.addTab(self.event_table, "事件")
@@ -452,6 +434,7 @@ class ResultsPage(QWidget):
             events = self.context.query_service.point_events(point_id)
             gnss = self.context.query_service.point_gnss(point_id)
             satellites = self.context.query_service.point_gnss_satellites(point_id)
+            photos = self.context.query_service.point_photos(point_id)
         except Exception as exc:  # noqa: BLE001
             self.notify.emit(f"读取点位明细失败：{exc}")
             return
@@ -461,6 +444,7 @@ class ResultsPage(QWidget):
         self._fill_voice(voices)
         self._fill_events(events)
         self._fill_gnss(gnss, satellites)
+        self._fill_photos(photos)
 
     def _fill_serving(self, rows: list[Any]) -> None:
         self.serving_table.setRowCount(len(rows))
@@ -607,6 +591,52 @@ class ResultsPage(QWidget):
                 ],
             )
 
+    def _fill_photos(self, rows: list[Any]) -> None:
+        """四周照片：没有任何记录时给一行灰字说明入口，避免误以为丢失。"""
+        self.photo_table.clearSpans()
+        if not rows:
+            self.photo_table.setRowCount(1)
+            item = QTableWidgetItem(
+                "该点位未采集四周照片（执行页勾选「采集四周照片」后重测即可）"
+            )
+            item.setForeground(QColor("#6b7280"))
+            self.photo_table.setItem(0, 0, item)
+            self.photo_table.setSpan(0, 0, 1, self.photo_table.columnCount())
+            return
+        self.photo_table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            direction = str(row.get("direction") or "")
+            heading = row.get("heading")
+            in_range = row.get("in_range")
+            file_path = str(row.get("file_path") or "")
+            self._fill_row(
+                self.photo_table,
+                index,
+                [
+                    label_of(PHOTO_DIRECTION, direction, direction),
+                    "" if heading is None else f"{float(heading):.0f}",
+                    "—" if in_range is None else ("是" if int(in_range) else "否"),
+                    row.get("captured_at"),
+                    f"{int(row.get('byte_size') or 0) / 1024:.0f}",
+                    row.get("sha256"),
+                    file_path,
+                ],
+            )
+            item = self.photo_table.item(index, 6)
+            if item is not None:
+                item.setToolTip(f"双击打开：{ROOT_DIR / file_path}")
+
+    def _open_photo(self, row: int, _column: int = 0) -> None:
+        """双击照片行：用系统默认看图工具打开（文件缺失时给出绝对路径）。"""
+        item = self.photo_table.item(row, 6)
+        if item is None:
+            return
+        path = ROOT_DIR / str(item.text() or "")
+        if not path.is_file():
+            show_error(self, "打开照片", f"照片文件不存在：{path}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
     @staticmethod
     def _fill_row(table: QTableWidget, row_index: int, values: list[Any]) -> None:
         for column, value in enumerate(values):
@@ -621,6 +651,7 @@ class ResultsPage(QWidget):
             self.performance_table,
             self.voice_table,
             self.event_table,
+            self.photo_table,
         ):
             table.setRowCount(0)
             table.clearSpans()
@@ -629,213 +660,22 @@ class ResultsPage(QWidget):
     # 导出
     # ------------------------------------------------------------------
     def _set_export_enabled(self, enabled: bool) -> None:
-        for widget in (
-            self.export_summary_btn,
-            self.export_serving_btn,
-            self.export_neighbor_btn,
-            self.export_event_btn,
-            self.export_gnss_btn,
-            self.export_satellite_btn,
-            self.export_voice_btn,
-            self.export_perf_btn,
-            self.export_pdf_btn,
-            self.open_dir_btn,
-        ):
-            widget.setEnabled(enabled)
-
-    def _choose_export_path(self, prefix: str, suffix: str) -> Path | None:
+        self.export_center_btn.setEnabled(enabled)
         settings = self.context.settings
-        start_dir = settings.export_dir() if settings is not None else ""
-        if not start_dir:
-            start_dir = str(Path.home())
-        default = str(Path(start_dir) / timestamp_name(prefix, suffix))
-        path_text, _filter = QFileDialog.getSaveFileName(
-            self,
-            "选择保存位置",
-            default,
-            f"{suffix.upper()} 文件 (*.{suffix});;所有文件 (*.*)",
+        self.open_dir_btn.setEnabled(bool(settings and settings.export_dir()))
+
+    def _open_export_center(self) -> None:
+        if self._project_id is None:
+            show_error(self, "导出中心", "请先选择工程")
+            return
+        dialog = ExportCenterDialog(
+            self.context,
+            self._project_id,
+            self._floor,
+            parent=self,
         )
-        if not path_text:
-            return None
-        path = Path(path_text)
-        if path.suffix.lower() != f".{suffix}":
-            path = path.with_suffix(f".{suffix}")
-        if settings is not None:
-            settings.set_export_dir(path.parent)
-            settings.sync()
-        return path
-
-    def _project_prefix(self) -> str:
-        if self._project_id is None:
-            return "测试结果"
-        project = self.context.project_service.get_project(self._project_id)
-        if project is None:
-            return "测试结果"
-        project_no = str(project["project_no"] or "").strip()
-        return f"{project_no}_测试结果" if project_no else f"工程{self._project_id}_测试结果"
-
-    def _export_prefix(self) -> str:
-        prefix = self._project_prefix()
-        return f"{prefix}_{self._floor}" if self._floor else prefix
-
-    def _export_summary(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_点位", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_rows(self._project_id, self._floor)
-            export_summary_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出点位 CSV", exc)
-            return
-        self._done(f"已导出点位 CSV：{path}")
-
-    def _export_serving(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_服务小区明细", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_serving_detail(
-                self._project_id, self._floor
-            )
-            export_serving_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出服务小区明细", exc)
-            return
-        self._done(f"已导出服务小区明细：{path}")
-
-    def _export_neighbor(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_邻区明细", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_neighbor_detail(
-                self._project_id, self._floor
-            )
-            export_neighbor_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出邻区 CSV", exc)
-            return
-        self._done(f"已导出邻区 CSV：{path}")
-
-    def _export_event(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_事件明细", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_event_detail(
-                self._project_id, self._floor
-            )
-            export_event_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出事件 CSV", exc)
-            return
-        self._done(f"已导出事件 CSV：{path}")
-
-    def _export_gnss(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_定位明细", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_gnss_detail(
-                self._project_id, self._floor
-            )
-            export_gnss_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出定位 CSV", exc)
-            return
-        self._done(f"已导出定位 CSV：{path}")
-
-    def _export_satellite(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_卫星明细", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_gnss_satellite_detail(
-                self._project_id, self._floor
-            )
-            export_gnss_satellite_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出卫星 CSV", exc)
-            return
-        self._done(f"已导出卫星 CSV：{path}")
-
-    def _export_voice(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_语音拨测", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.voice_calls_by_project(
-                self._project_id, self._floor
-            )
-            export_voice_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出拨测 CSV", exc)
-            return
-        self._done(f"已导出拨测 CSV：{path}")
-
-    def _export_performance(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_性能测试", "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.performance_by_project(
-                self._project_id, self._floor
-            )
-            export_performance_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出性能 CSV", exc)
-            return
-        self._done(f"已导出性能 CSV：{path}")
-
-    def _export_pdf(self) -> None:
-        if self._project_id is None:
-            return
-        path = self._choose_export_path(f"{self._export_prefix()}_报告", "pdf")
-        if path is None:
-            return
-        try:
-            project = dict(self.context.project_service.require_project(self._project_id))
-            aggregate = self.context.query_service.project_aggregate(
-                self._project_id, self._floor
-            )
-            points = self.context.query_service.export_rows(self._project_id, self._floor)
-            voices = self.context.query_service.voice_calls_by_project(
-                self._project_id, self._floor
-            )
-            html_text = build_report_html(
-                project, aggregate, points, voices, floor=self._floor
-            )
-            write_pdf_report(path, html_text)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出 PDF 报告", exc)
-            return
-        self._done(f"已导出 PDF 报告：{path}")
-
-    def _done(self, message: str) -> None:
-        self.notify.emit(message)
-        show_info(self, "导出完成", message)
+        dialog.notify.connect(self.notify)
+        dialog.exec_()
 
     def _open_export_dir(self) -> None:
-        settings = self.context.settings
-        folder = settings.export_dir() if settings is not None else ""
-        if not folder:
-            show_error(self, "打开导出目录", "还没有导出过文件，请先导出一次")
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        open_export_dir(self, self.context.settings)

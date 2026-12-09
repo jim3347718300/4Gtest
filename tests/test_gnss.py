@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover
 
 from collector.merge import SampleMetrics, build_gnss
 from collector.parsers.cellinfo_json import parse_cell_dump
+from db.dao.sample_point_dao import SamplePointDAO
 from db.models import GnssSample, GnssSatellite, ServingCell
 from services.monitor_service import LiveSnapshot
 from services.query_service import QueryService
@@ -234,6 +235,27 @@ class GnssPersistenceTest(DatabaseTestCase):
         self.assertEqual(int(self.db.query_scalar("SELECT COUNT(*) FROM t_gnss_satellite")), 0)
         self.assertIsNone(self.query.point_gnss(self.point_id))
         self.assertIsNone(self.query.point_list(self.project_id)[0]["gnss_latitude"])
+
+    def test_point_list_dao_carries_latest_gps_coordinate(self) -> None:
+        """点位列表直接查 t_sample_point，也要带出最新一条 GPS 坐标（列表展示用）。"""
+        dao = SamplePointDAO(self.db)
+        self.assertIsNone(dao.list_by_project(self.project_id)[0]["gnss_latitude"])
+
+        self._commit(gnss_row(self.point_id), satellites())
+        row = dao.list_by_project(self.project_id)[0]
+        self.assertAlmostEqual(row["gnss_latitude"], 30.123456)
+        self.assertAlmostEqual(row["gnss_longitude"], 120.123456)
+        self.assertEqual(row["gnss_satellite_count"], 20)
+        self.assertEqual(row["gnss_sample_time"], SAMPLE_TIME)
+
+        self._commit(
+            gnss_row(self.point_id, latitude=31.5, longitude=121.5), satellites()[:1]
+        )
+        row = dao.list_by_project(self.project_id)[0]
+        self.assertAlmostEqual(row["gnss_latitude"], 31.5)
+
+        self._commit(None)
+        self.assertIsNone(dao.list_by_project(self.project_id)[0]["gnss_latitude"])
 
     def test_delete_point_cascades_gnss_rows(self) -> None:
         self._commit(gnss_row(self.point_id), satellites())

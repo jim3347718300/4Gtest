@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from collector.adb_client import AdbClient
-from collector.apk_probe import ApkProbe, ApkStatus
+from collector.apk_probe import GNSS_MIN_VERSION, PHOTO_MIN_VERSION, ApkProbe, ApkStatus
 from collector.config import CollectorConfig
 from collector.device import (
     DeviceEntry,
@@ -275,11 +275,16 @@ class CollectService:
         mark_done: bool = True,
         on_progress: Callable[[CollectProgress], None] | None = None,
         stop_event: threading.Event | None = None,
+        sample_callback: Callable[[SampleMetrics, list[RfEvent]], None] | None = None,
     ) -> CollectOutcome:
         """采一个点位：N 次快照 -> 聚合 -> 一个事务写入（失败标 failed）。
 
         mark_done=False 供自动化测试引擎使用：射频数据先落库，但点位保持
         「测试中」，等后续 Ping/速率/拨测步骤结束后再统一标记 done。
+
+        sample_callback 是逐样本钩子（schema v5 轨迹采集用）：每个有效样本
+        提取完成后立即调用，参数为 SampleMetrics 和本次新检测到的事件；
+        回调异常会向调用方抛出，避免轨迹静默丢失。
         """
         point = self.db.query_one("SELECT * FROM t_sample_point WHERE point_id = ?", (point_id,))
         if point is None:
@@ -327,7 +332,10 @@ class CollectService:
                 failed += 1
                 return
             metrics.append(sample)
-            events.extend(detector.feed(sample))
+            new_events = detector.feed(sample)
+            events.extend(new_events)
+            if sample_callback is not None:
+                sample_callback(sample, new_events)
             if on_progress is not None:
                 on_progress(
                     CollectProgress(
@@ -441,10 +449,15 @@ class CollectService:
                 gnss_summary = f"{float(gnss_row.latitude):.6f}, {float(gnss_row.longitude):.6f}"
             elif gnss_row.satellite_count:
                 gnss_summary = f"无定位（可见卫星 {gnss_row.satellite_count}）"
+        elif apk_probe is not None and not apk_status.supports_gnss:
+            warnings.append(
+                f"未记录 GPS 坐标：辅助 APK v{apk_status.version or '?'} 不具备定位采集能力"
+                f"（1.0.0 只上报小区），请升级到 {GNSS_MIN_VERSION}+（推荐 {PHOTO_MIN_VERSION}）后复测"
+            )
         elif apk_probe is not None:
             warnings.append(
-                "未采集到 GNSS 定位：请确认手机定位开关已打开，并已安装 v1.2+ 辅助 APK"
-                "（旧版只上报小区，不采集经纬度/卫星）"
+                "未采集到 GNSS 定位：请确认手机定位开关已打开、手机在室外或窗边，"
+                "并已安装 v1.2+ 辅助 APK"
             )
         outcome = CollectOutcome(
             point_id=point_id,

@@ -17,7 +17,7 @@ from collector.merge import NeighborSample, SampleMetrics
 from collector.parsers.cellinfo_json import CellDump, GnssFix
 from collector.parsers.earfcn import band_duplex, band_from_earfcn, earfcn_to_dl_mhz
 from db.database import DatabaseManager
-from db.models import OPERATOR, TIME_FORMAT, RfEvent, label_of
+from db.models import TIME_FORMAT, RfEvent, operator_display_name
 from services.device_service import DeviceService
 from services.sample_service import SampleResultService
 
@@ -77,7 +77,11 @@ class LiveEvent:
 
 @dataclass(frozen=True)
 class LiveSnapshot:
-    """一次实时采样（除事件外不入库）。"""
+    """一次实时采样（除事件外不入库）。
+
+    English: immutable cross-thread payload. The GUI may read it from the
+    monitor callback, so every field must be plain data (no DAO/objects).
+    """
 
     serial: str
     captured_at: str
@@ -113,6 +117,7 @@ class LiveSnapshot:
     project_id: int | None = None
     point_id: int | None = None
     persist_error: str = ""
+    operator_alpha: str = ""
 
     @property
     def call_label(self) -> str:
@@ -133,7 +138,12 @@ class LiveSnapshot:
     # ------------------------------------------------------------------
     @property
     def operator_label(self) -> str:
-        return label_of(OPERATOR, self.operator_code, "—")
+        return operator_display_name(
+            self.operator_code,
+            self.operator_alpha,
+            self.plmn_text,
+            "—",
+        )
 
     @property
     def plmn_text(self) -> str:
@@ -624,6 +634,7 @@ class MonitorService:
             project_id=project_id,
             point_id=point_id,
             persist_error=persist_error,
+            operator_alpha=metrics.operator_alpha,
         )
 
 

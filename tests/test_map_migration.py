@@ -1,4 +1,4 @@
-"""schema v2 迁移测试：老库自动升级、升级前备份、新库/升级库结构一致。"""
+"""schema 迁移测试：老库（v1）自动升级到 v5、升级前备份、新库/升级库结构一致。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from db import migrations
 from db.database import SCHEMA_VERSION, DatabaseManager
 from db.exceptions import SchemaVersionError
 
@@ -31,6 +32,35 @@ PRAGMA user_version = 1;
 
 _NEW_TABLES = ("t_map_layer", "t_point_marker", "t_map_anchor")
 _V3_TABLES = ("t_gnss_sample", "t_gnss_satellite")
+_V4_TABLES = ("t_point_photo",)
+_V5_TABLES = (
+    "t_test_session",
+    "t_sample_trace",
+    "t_site_cell",
+    "t_cell_neighbor",
+    "t_geo_source",
+)
+_V5_VIEWS = ("v_trace_session_summary", "v_site_cell_detail")
+
+
+_V4_RF_EVENT_DDL = """
+CREATE TABLE t_rf_event (
+    event_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id   INTEGER NOT NULL,
+    point_id     INTEGER,
+    event_time   TEXT    NOT NULL,
+    event_type   TEXT    NOT NULL,
+    event_detail TEXT,
+    before_pci   INTEGER,
+    after_pci    INTEGER,
+    rsrp_before  REAL,
+    sinr_before  REAL,
+    FOREIGN KEY (project_id) REFERENCES t_project(project_id)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    FOREIGN KEY (point_id) REFERENCES t_sample_point(point_id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+);
+"""
 
 
 def _create_v1_db(path: Path) -> None:
@@ -45,6 +75,23 @@ def _create_v1_db(path: Path) -> None:
         conn.execute(
             "INSERT INTO t_sample_point (project_id, floor, point_name) "
             "VALUES (1, '1F', '窗口')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _create_v4_db_with_event(path: Path) -> None:
+    """造一个带 t_rf_event 老数据的 v4 库（验证 ALTER 路径）。"""
+    _create_v1_db(path)
+    conn = sqlite3.connect(str(path))
+    try:
+        for target in (2, 3, 4):
+            migrations.apply_step(conn, target)
+        conn.execute(_V4_RF_EVENT_DDL)
+        conn.execute(
+            "INSERT INTO t_rf_event (project_id, event_time, event_type) "
+            "VALUES (1, '2026-12-08 09:00:00', 'weak_coverage')"
         )
         conn.commit()
     finally:
@@ -84,16 +131,19 @@ class MapMigrationTest(unittest.TestCase):
         db = DatabaseManager(self.path).init()
         self.addCleanup(db.close_all)
 
-        self.assertEqual(SCHEMA_VERSION, 3)
-        self.assertEqual(db.schema_version, 3)
+        self.assertEqual(SCHEMA_VERSION, 5)
+        self.assertEqual(db.schema_version, 5)
         self.assertTrue(set(_NEW_TABLES) <= set(db.table_names()))
         self.assertTrue(set(_V3_TABLES) <= set(db.table_names()))
-        self.assertIn("v_map_marker_detail", db.view_names())
-        self.assertIn("v_point_gnss", db.view_names())
+        self.assertTrue(set(_V4_TABLES) <= set(db.table_names()))
+        self.assertTrue(set(_V5_TABLES) <= set(db.table_names()))
+        self.assertIn("t_rf_event", db.table_names())
+        for view in ("v_map_marker_detail", "v_point_gnss", "v_point_photo", *_V5_VIEWS):
+            self.assertIn(view, db.view_names())
         self.assertEqual(db.query_scalar("SELECT site_name FROM t_project"), "老站点")
         self.assertEqual(db.query_scalar("SELECT COUNT(*) FROM t_sample_point"), 1)
 
-        backups = sorted(self.dir.glob("survey_data.db.before-v3-*"))
+        backups = sorted(self.dir.glob("survey_data.db.before-v5-*"))
         self.assertEqual(len(backups), 1, f"升级前应保留一份备份：{backups}")
         conn = sqlite3.connect(str(backups[0]))
         try:
@@ -109,7 +159,31 @@ class MapMigrationTest(unittest.TestCase):
         db = DatabaseManager(self.path).init()
         self.addCleanup(db.close_all)
         db.init()
-        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v3-*"))), 1)
+        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v5-*"))), 1)
+
+    def test_upgrade_v4_alters_existing_rf_event(self) -> None:
+        _create_v4_db_with_event(self.path)
+        db = DatabaseManager(self.path).init()
+        self.addCleanup(db.close_all)
+
+        self.assertEqual(db.schema_version, 5)
+        columns = [str(row["name"]) for row in db.query_all("PRAGMA table_info(t_rf_event)")]
+        self.assertEqual(columns[-1], "session_id")
+        event = db.query_one("SELECT * FROM t_rf_event")
+        assert event is not None
+        self.assertEqual(event["event_type"], "weak_coverage")
+        self.assertIsNone(event["session_id"])
+
+        fks = [
+            row
+            for row in db.query_all("PRAGMA foreign_key_list(t_rf_event)")
+            if row["from"] == "session_id"
+        ]
+        self.assertEqual(len(fks), 1)
+        self.assertEqual(fks[0]["table"], "t_test_session")
+        self.assertEqual(str(fks[0]["on_delete"]).upper(), "SET NULL")
+        self.assertEqual(str(fks[0]["on_update"]).upper(), "CASCADE")
+        self.assertEqual(len(list(self.dir.glob("survey_data.db.before-v5-*"))), 1)
 
     def test_fresh_and_upgraded_schema_are_identical(self) -> None:
         _create_v1_db(self.path)
@@ -118,20 +192,53 @@ class MapMigrationTest(unittest.TestCase):
         fresh = DatabaseManager(self.dir / "fresh.db").init()
         self.addCleanup(fresh.close_all)
 
-        for table in _NEW_TABLES + _V3_TABLES:
+        for table in _NEW_TABLES + _V3_TABLES + _V4_TABLES + _V5_TABLES + ("t_rf_event",):
             self.assertEqual(
                 self._columns(fresh, table), self._columns(upgraded, table), table
             )
             self.assertEqual(self._indexes(fresh, table), self._indexes(upgraded, table))
         fresh_views = self._views(fresh)
         upgraded_views = self._views(upgraded)
-        self.assertIn("v_map_marker_detail", fresh_views)
-        self.assertIn("v_map_marker_detail", upgraded_views)
-        self.assertEqual(
-            fresh_views["v_map_marker_detail"], upgraded_views["v_map_marker_detail"]
+        for view in ("v_map_marker_detail", "v_point_gnss", "v_point_photo", *_V5_VIEWS):
+            self.assertIn(view, fresh_views)
+            self.assertIn(view, upgraded_views)
+            self.assertEqual(fresh_views[view], upgraded_views[view], view)
+
+    def test_rf_event_session_foreign_key_and_set_null(self) -> None:
+        _create_v1_db(self.path)
+        db = DatabaseManager(self.path).init()
+        self.addCleanup(db.close_all)
+        project_id = int(db.query_scalar("SELECT project_id FROM t_project"))
+        session_id = int(
+            db.execute(
+                "INSERT INTO t_test_session (project_id, session_name, start_time) "
+                "VALUES (?, '测试会话', '2026-12-09 10:00:00')",
+                (project_id,),
+            ).lastrowid
         )
-        self.assertIn("v_point_gnss", fresh_views)
-        self.assertEqual(fresh_views["v_point_gnss"], upgraded_views.get("v_point_gnss"))
+        event_id = int(
+            db.execute(
+                "INSERT INTO t_rf_event "
+                "(project_id, event_time, event_type, session_id) "
+                "VALUES (?, '2026-12-09 10:01:00', 'weak_coverage', ?)",
+                (project_id, session_id),
+            ).lastrowid
+        )
+        self.assertEqual(
+            db.query_scalar("SELECT session_id FROM t_rf_event WHERE event_id = ?", (event_id,)),
+            session_id,
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute(
+                "INSERT INTO t_rf_event "
+                "(project_id, event_time, event_type, session_id) "
+                "VALUES (?, '2026-12-09 10:02:00', 'weak_coverage', 999999)",
+                (project_id,),
+            )
+        db.execute("DELETE FROM t_test_session WHERE session_id = ?", (session_id,))
+        self.assertIsNone(
+            db.query_scalar("SELECT session_id FROM t_rf_event WHERE event_id = ?", (event_id,))
+        )
 
     def test_newer_schema_version_is_rejected(self) -> None:
         fresh = DatabaseManager(self.path).init()
@@ -144,11 +251,13 @@ class MapMigrationTest(unittest.TestCase):
         with self.assertRaises(SchemaVersionError):
             newer.init()
 
-    def test_migration_statements_cover_v2_and_v3_tables(self) -> None:
+    def test_migration_statements_cover_all_versions(self) -> None:
         from db import migrations
 
         self.assertIn(2, migrations.STEPS)
         self.assertIn(3, migrations.STEPS)
+        self.assertIn(4, migrations.STEPS)
+        self.assertIn(5, migrations.STEPS)
         joined_v2 = " ".join(migrations.STEPS[2]).lower()
         for table in _NEW_TABLES:
             self.assertIn(f"create table if not exists {table}", joined_v2)
@@ -158,6 +267,21 @@ class MapMigrationTest(unittest.TestCase):
         for table in _V3_TABLES:
             self.assertIn(f"create table if not exists {table}", joined_v3)
         self.assertIn("create view if not exists v_point_gnss", joined_v3)
+
+        joined_v4 = " ".join(migrations.STEPS[4]).lower()
+        for table in _V4_TABLES:
+            self.assertIn(f"create table if not exists {table}", joined_v4)
+        self.assertIn("create index if not exists idx_photo_point", joined_v4)
+        self.assertIn("create view if not exists v_point_photo", joined_v4)
+
+        joined_v5 = " ".join(migrations.STEPS[5]).lower()
+        for table in _V5_TABLES:
+            self.assertIn(f"create table if not exists {table}", joined_v5)
+        self.assertIn("create table if not exists t_rf_event", joined_v5)
+        self.assertIn("add column session_id", joined_v5)
+        self.assertIn("idx_event_session", joined_v5)
+        for view in _V5_VIEWS:
+            self.assertIn(f"create view if not exists {view}", joined_v5)
 
 
 if __name__ == "__main__":  # pragma: no cover

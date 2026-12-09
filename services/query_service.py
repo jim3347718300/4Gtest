@@ -12,6 +12,7 @@ from db.database import DatabaseManager
 from db.dao.gnss_dao import GnssSampleDAO, GnssSatelliteDAO
 from db.dao.neighbor_cell_dao import NeighborCellDAO
 from db.dao.performance_dao import PerformanceDAO
+from db.dao.photo_dao import PointPhotoDAO
 from db.dao.project_dao import ProjectDAO
 from db.dao.rf_event_dao import RfEventDAO
 from db.dao.sample_point_dao import SamplePointDAO
@@ -32,6 +33,7 @@ class QueryService:
         self.performance_dao = PerformanceDAO(db)
         self.voice_dao = VoiceCallDAO(db)
         self.event_dao = RfEventDAO(db)
+        self.photo_dao = PointPhotoDAO(db)
 
     # ------------------------------------------------------------------
     # 工程
@@ -87,9 +89,11 @@ class QueryService:
         sql = """
             SELECT v.*, g.gnss_latitude, g.gnss_longitude, g.gnss_altitude,
                    g.gnss_accuracy, g.satellite_count, g.gnss_used,
-                   g.mean_cn0 AS gnss_mean_cn0, g.gnss_fix_time
+                   g.mean_cn0 AS gnss_mean_cn0, g.gnss_fix_time, g.gnss_sample_time,
+                   ph.photo_count, ph.last_captured_at AS photo_last_time
               FROM v_point_full v
               LEFT JOIN v_point_gnss g ON g.point_id = v.point_id
+              LEFT JOIN v_point_photo ph ON ph.point_id = v.point_id
              WHERE v.project_id = :pid
         """
         params: dict[str, Any] = {"pid": project_id}
@@ -121,6 +125,14 @@ class QueryService:
 
     def point_gnss_constellations(self, point_id: int) -> list[dict[str, Any]]:
         return self.satellite_dao.constellation_stats(point_id)
+
+    def point_photos(self, point_id: int) -> list[dict[str, Any]]:
+        """点位四周照片（按拍摄顺序，东/南/西/北）；未采集时返回空列表。"""
+        rows = self.photo_dao.list_by_point(int(point_id))
+        return [dict(row) for row in rows]
+
+    def point_photo_count(self, point_id: int) -> int:
+        return self.photo_dao.count_by_point(int(point_id))
 
     def point_ids(self, project_id: int) -> list[int]:
         return [

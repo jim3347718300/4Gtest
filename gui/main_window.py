@@ -1,4 +1,13 @@
-"""主窗口：顶部常驻设备状态栏 + 左侧导航 + 三个功能页。"""
+"""主窗口：顶部常驻设备状态栏 + 左侧一级导航 + 模块内页签。
+
+Parallel-development boundary:
+    * Pages never navigate by stack index; they emit page keys such as
+      ``"execution"`` and this window resolves the module/tab.
+    * ``PAGE_ORDER`` is kept only for old ``gui.ini`` files and legacy callers.
+    * Project selection is fanned out through ``_sync_project()`` exactly once,
+      so adding a page only requires registering it in ``MODULE_PAGES`` and
+      ``self._pages``.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +30,7 @@ from PyQt5.QtWidgets import (
     QStatusBar,
     QStyle,
     QSystemTrayIcon,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -28,25 +38,62 @@ from PyQt5.QtWidgets import (
 from gui.context import AppContext
 from gui.device_page import DevicePage
 from gui.execution_page import ExecutionPage
+from gui.geo_map_page import GeoMapPage
 from gui.monitor_page import MonitorPage
 from gui.point_page import PointPage
 from gui.project_page import ProjectPage
 from gui.results_page import ResultsPage
+from gui.site_cell_page import SiteCellPage
+from gui.trace_page import TracePage
 from gui.widgets import DeviceStatusBar, make_button
 
 logger = logging.getLogger(__name__)
 
 
 class MainWindow(QMainWindow):
-    """六个功能页 + 常驻设备状态栏 + 非模态提示 / 托盘 / 快捷键。"""
+    """六个一级模块（页内 Tab） + 常驻设备状态栏 + 提示 / 托盘 / 快捷键。"""
 
+    # Navigation contract: the tuple order is the sidebar order and must match
+    # MODULE_PAGES. Never insert a page by shifting hard-coded indices; add a
+    # new key to MODULE_PAGES/PAGE_TITLES/self._pages instead.
     NAV_ITEMS = (
-        ("工程管理", "工程生命周期 / 数据库维护（Ctrl+1）"),
-        ("采样点配置", "楼层 / 点位模板 / 地图布点（Ctrl+2）"),
-        ("设备连接", "ADB 设备 / 实时信号 / USB-WiFi（Ctrl+3）"),
-        ("测试执行", "单点/批量/断点续测/语音拨测（Ctrl+4）"),
-        ("实时分析", "实时信号/邻区/趋势/问题点位（Ctrl+5）"),
-        ("结果与报告", "汇总/明细/CSV/PDF（Ctrl+6）"),
+        ("工程与点位", "工程生命周期 / 采样点与地图布点（Ctrl+1）"),
+        ("设备与采集", "ADB 设备 / 测试执行（Ctrl+2）"),
+        ("实时分析", "实时信号 / 邻区 / 趋势 / 卫星定位（Ctrl+3）"),
+        ("轨迹与地图", "测试轨迹 / 离线地理图（Ctrl+4）"),
+        ("结果与导出", "工程汇总 / 明细 / 导出中心（Ctrl+5）"),
+        ("工参与资料", "基站工参 / 邻区关系（Ctrl+6）"),
+    )
+    MODULE_PAGES = (
+        (("project", "工程管理"), ("points", "采样点配置")),
+        (("device", "设备连接"), ("execution", "测试执行")),
+        (("monitor", "实时分析"),),
+        (("trace", "测试轨迹"), ("geo", "离线地理图")),
+        (("results", "结果与导出"),),
+        (("site", "基站工参"),),
+    )
+    PAGE_TITLES = {
+        "project": "工程管理",
+        "points": "采样点配置",
+        "device": "设备连接",
+        "execution": "测试执行",
+        "monitor": "实时分析",
+        "results": "结果与导出",
+        "trace": "测试轨迹",
+        "site": "基站工参",
+        "geo": "离线地理图",
+    }
+    # 兼容旧版 gui.ini 的 last_page（0~8）与外部调用
+    PAGE_ORDER = (
+        "project",
+        "points",
+        "device",
+        "execution",
+        "monitor",
+        "results",
+        "trace",
+        "site",
+        "geo",
     )
 
     def __init__(self, context: AppContext) -> None:
@@ -80,13 +127,48 @@ class MainWindow(QMainWindow):
         self.execution_page = ExecutionPage(context)
         self.monitor_page = MonitorPage(context)
         self.results_page = ResultsPage(context)
+        self.trace_page = TracePage(context)
+        self.site_cell_page = SiteCellPage(context)
+        self.geo_map_page = GeoMapPage(context)
+        self._pages = {
+            "project": self.project_page,
+            "points": self.point_page,
+            "device": self.device_page,
+            "execution": self.execution_page,
+            "monitor": self.monitor_page,
+            "results": self.results_page,
+            "trace": self.trace_page,
+            "site": self.site_cell_page,
+            "geo": self.geo_map_page,
+        }
         self.stack = QStackedWidget()
-        self.stack.addWidget(self.project_page)
-        self.stack.addWidget(self.point_page)
-        self.stack.addWidget(self.device_page)
-        self.stack.addWidget(self.execution_page)
-        self.stack.addWidget(self.monitor_page)
-        self.stack.addWidget(self.results_page)
+        self._module_tabs: list[QTabWidget] = []
+        self._page_tabs: dict[str, QTabWidget] = {}
+        self._page_tab_index: dict[str, int] = {}
+        self._page_module: dict[str, int] = {}
+        self._module_last_page: dict[int, str] = {}
+        self._switching_nav = False
+        self._current_page_key = "project"
+        for module_index, pages in enumerate(self.MODULE_PAGES):
+            tabs = QTabWidget()
+            tabs.setObjectName("moduleTabs")
+            tabs.setDocumentMode(True)
+            tabs.tabBar().setObjectName("moduleTabBar")
+            if len(pages) == 1:
+                # 单页模块不需要再显示一条只有 1 个 Tab 的页签栏
+                tabs.tabBar().setVisible(False)
+            for page_key, title in pages:
+                page = self._pages[page_key]
+                tab_index = tabs.addTab(page, title)
+                self._page_tabs[page_key] = tabs
+                self._page_tab_index[page_key] = tab_index
+                self._page_module[page_key] = module_index
+            tabs.currentChanged.connect(
+                lambda tab_index, module=module_index: self._on_tab_changed(module, tab_index)
+            )
+            self.stack.addWidget(tabs)
+            self._module_tabs.append(tabs)
+            self._module_last_page[module_index] = pages[0][0]
         body.addWidget(self.stack, 1)
         root.addLayout(body, 1)
         self.setCentralWidget(central)
@@ -127,12 +209,12 @@ class MainWindow(QMainWindow):
             button.setAutoExclusive(True)
             button.setToolTip(hint)
             button.setCursor(Qt.PointingHandCursor)
-            button.clicked.connect(lambda _checked, i=index: self._switch_page(i))
+            button.clicked.connect(lambda _checked, i=index: self._switch_module(i))
             layout.addWidget(button)
             self.nav_buttons.append(button)
         layout.addStretch(1)
 
-        self.sidebar_hint = QLabel("数据库为唯一数据源\n界面只通过服务层读写")
+        self.sidebar_hint = QLabel("Ctrl+1~6 切换模块 · 页内 Tab 切换功能\n数据库为唯一数据源\n界面只通过服务层读写")
         self.sidebar_hint.setObjectName("sidebarHint")
         self.sidebar_hint.setWordWrap(True)
         layout.addWidget(self.sidebar_hint)
@@ -209,9 +291,20 @@ class MainWindow(QMainWindow):
             self.execution_page,
             self.monitor_page,
             self.results_page,
+            self.trace_page,
+            self.site_cell_page,
+            self.geo_map_page,
         ):
             page.notify.connect(self._show_status)
-        for page in (self.point_page, self.execution_page, self.monitor_page, self.results_page):
+        for page in (
+            self.point_page,
+            self.execution_page,
+            self.monitor_page,
+            self.results_page,
+            self.trace_page,
+            self.site_cell_page,
+            self.geo_map_page,
+        ):
             page.project_changed.connect(
                 lambda project_id, source=page: self._on_page_project_changed(project_id, source)
             )
@@ -222,46 +315,131 @@ class MainWindow(QMainWindow):
         self.execution_page.run_state_changed.connect(self._on_run_state)
         self.execution_page.progress_changed.connect(self._on_progress_update)
         self.execution_page.attention.connect(self._on_attention)
+        self.execution_page.context_changed.connect(self._update_context)
         self.monitor_page.alert.connect(self._on_monitor_alert)
+        self.monitor_page.snapshot_ready.connect(self._on_monitor_snapshot)
         self.project_page.set_device_hint_provider(self.device_page.current_device_text)
 
     # ------------------------------------------------------------------
     # 导航与状态栏
     # ------------------------------------------------------------------
-    def _switch_page(self, index: int) -> None:
-        if not 0 <= index < len(self.nav_buttons):
+    def _switch_module(self, index: int) -> None:
+        """切换一级模块；模块内保留上次使用的 Tab。
+
+        English: this is intentionally index-based because it is the only entry
+        point bound to the sidebar buttons. All other callers should use page
+        keys through ``_select_page``.
+        """
+        if not 0 <= index < len(self.NAV_ITEMS):
             return
-        # reload_projects 会触发 project_changed；切页只是刷新列表，不能反向触发全页同步。
+        pages = self.MODULE_PAGES[index]
+        page_key = self._module_last_page.get(index, pages[0][0])
+        if page_key not in {key for key, _title in pages}:
+            page_key = pages[0][0]
+        self._select_page(page_key)
+
+    def _on_tab_changed(self, module_index: int, tab_index: int) -> None:
+        if self._switching_nav:
+            return
+        pages = self.MODULE_PAGES[module_index]
+        if not 0 <= tab_index < len(pages):
+            return
+        page_key = pages[tab_index][0]
+        self._module_last_page[module_index] = page_key
+        self._current_page_key = page_key
+        if 0 <= module_index < len(self.nav_buttons):
+            self.nav_buttons[module_index].setChecked(True)
+        self.stack.setCurrentIndex(module_index)
+        self._refresh_page(page_key)
+        self._remember_page(module_index, page_key)
+        self._refresh_page_hint(module_index, page_key)
+
+    def _select_page(self, page_key: str, *, refresh: bool = True) -> None:
+        """按页面 key 切换（自动定位到所属模块与 Tab）。
+
+        English: ``_switching_nav`` suppresses the ``currentChanged`` cascade
+        while both the module stack and the inner tab are moved.
+        """
+        if page_key not in self._pages:
+            return
+        module_index = self._page_module[page_key]
+        tabs = self._page_tabs[page_key]
+        tab_index = self._page_tab_index[page_key]
+        self._switching_nav = True
+        try:
+            self.stack.setCurrentIndex(module_index)
+            tabs.setCurrentIndex(tab_index)
+        finally:
+            self._switching_nav = False
+        self.nav_buttons[module_index].setChecked(True)
+        self._module_last_page[module_index] = page_key
+        self._current_page_key = page_key
+        if refresh:
+            self._refresh_page(page_key)
+        self._remember_page(module_index, page_key)
+        self._refresh_page_hint(module_index, page_key)
+
+    def _switch_page(self, page: int | str) -> None:
+        """兼容入口：支持页面 key，也支持旧版 0~8 页面序号。"""
+        if isinstance(page, str):
+            self._select_page(page)
+            return
+        if 0 <= int(page) < len(self.PAGE_ORDER):
+            self._select_page(self.PAGE_ORDER[int(page)])
+
+    def _remember_page(self, module_index: int, page_key: str) -> None:
+        settings = self.context.settings
+        if settings is None:
+            return
+        settings.set_last_page(module_index)
+        settings.set_last_page_key(page_key)
+
+    def _refresh_page(self, page_key: str) -> None:
+        """只刷新目标页面；切页刷新不能反向触发全页工程同步。"""
+        page = self._pages.get(page_key)
+        if page is None:
+            return
         self._syncing_project = True
         try:
-            if index == 1:
-                self.point_page.reload_projects()
-            elif index == 3:
-                self.execution_page.reload_projects()
-            elif index == 4:
-                self.monitor_page.reload_projects()
-            elif index == 5:
-                self.results_page.reload_projects()
+            if page_key == "project":
+                page.refresh()
+            elif page_key == "device":
+                # 设备页有自己的 3 秒扫描定时器；切页不额外打断 adb
+                pass
+            else:
+                page.reload_projects()
         finally:
             self._syncing_project = False
-        self.stack.setCurrentIndex(index)
-        for position, button in enumerate(self.nav_buttons):
-            button.setChecked(position == index)
-        settings = self.context.settings
-        if settings is not None:
-            settings.set_last_page(index)
-        self._refresh_page_hint(index)
+        self._update_context()
 
-    def _refresh_page_hint(self, index: int) -> None:
-        hints = {
-            0: "Ctrl+1~6 切换页面 · F5 刷新当前页",
-            1: "打开工程后可在此初始化点位；修改后按 F5 刷新",
-            2: "设备会自动扫描；断连只提示横幅，不打断测试",
-            3: "Ctrl+Enter 测当前点 · Ctrl+Shift+Enter 批量 · F9 暂停/继续",
-            4: "异常事件通过顶部横幅提醒，可取消勾选静音",
-            5: "结果只读；可导出点位/明细/拨测/性能 CSV 与 PDF 报告",
+    def current_page_key(self) -> str:
+        return self._current_page_key
+
+    def _refresh_page_hint(self, module_index: int, page_key: str) -> None:
+        module_hints = {
+            0: "Ctrl+1~6 切换模块 · 页内 Tab 切换功能",
+            1: "设备会自动扫描；测试执行支持单点/批量/断点续测",
+            2: "实时采样只读；异常事件通过顶部横幅提醒",
+            3: "轨迹与地理图共用工程；轨迹坐标统一转 WGS84 后上图",
+            4: "结果只读；点「导出中心」可批量导出 CSV / PDF",
+            5: "工参库与人工邻区维护；PCI + CI 唯一标识小区",
         }
-        self.sidebar_hint.setText(f"{hints.get(index, '')}\n数据库为唯一数据源\n界面只通过服务层读写")
+        page_hints = {
+            "project": "工程生命周期 / 数据库维护 · F5 刷新",
+            "points": "打开工程后可在此初始化点位；修改后按 F5 刷新",
+            "device": "断连只提示横幅，不打断测试",
+            "execution": "Ctrl+Enter 测当前点 · Ctrl+Shift+Enter 批量 · F9 暂停/继续",
+            "monitor": "实时信号 / 邻区 / 趋势 / 卫星定位",
+            "results": "汇总 / 明细 / 导出中心（CSV / PDF）",
+            "trace": "会话管理 · 逐样本采集 · 轨迹回放",
+            "site": "工参库与人工邻区维护",
+            "geo": "离线地理源登记；轨迹叠加到底图",
+        }
+        self.sidebar_hint.setText(
+            f"{module_hints.get(module_index, '')}\n"
+            f"{page_hints.get(page_key, '')}\n"
+            "数据库为唯一数据源\n界面只通过服务层读写"
+        )
 
     # ------------------------------------------------------------------
     # 工程联动
@@ -271,7 +449,11 @@ class MainWindow(QMainWindow):
             return
         self._sync_project(int(project_id))
 
-    def _sync_project(self, project_id: int, *, switch_to: int | None = None) -> None:
+    def _sync_project(
+        self, project_id: int, *, switch_to: int | str | None = None
+    ) -> None:
+        # English: re-entrancy guard. Page.set_project() emits project_changed
+        # again; swallowing that echo prevents an infinite project-sync loop.
         self._syncing_project = True
         try:
             for page in (
@@ -279,6 +461,9 @@ class MainWindow(QMainWindow):
                 self.execution_page,
                 self.monitor_page,
                 self.results_page,
+                self.trace_page,
+                self.site_cell_page,
+                self.geo_map_page,
             ):
                 page.set_project(project_id)
         finally:
@@ -286,14 +471,69 @@ class MainWindow(QMainWindow):
         settings = self.context.settings
         if settings is not None:
             settings.set_last_project_id(project_id)
+        self._update_context()
         if switch_to is not None:
             self._switch_page(switch_to)
 
     def _open_project(self, project_id: int) -> None:
-        self._sync_project(project_id, switch_to=1)
+        self._sync_project(project_id, switch_to="points")
 
     def _resume_project(self, project_id: int) -> None:
-        self._sync_project(project_id, switch_to=3)
+        self._sync_project(project_id, switch_to="execution")
+
+    def _update_context(self) -> None:
+        """顶部第二行：工程编号 · 站点 · 楼层 · 当前点位。"""
+        project_id = self.execution_page._project_id or self.point_page._project_id
+        parts: list[str] = []
+        if project_id is not None:
+            try:
+                project = self.context.project_service.get_project(int(project_id))
+            except Exception:  # noqa: BLE001 - 顶部提示不能影响主流程
+                project = None
+            if project is not None:
+                project_no = str(project["project_no"] or "").strip()
+                site_name = str(project["site_name"] or "").strip()
+                if project_no:
+                    parts.append(project_no)
+                if site_name:
+                    parts.append(site_name)
+            else:
+                parts.append(f"工程 #{project_id}")
+        floor = self.execution_page.floor_combo.currentData()
+        if floor:
+            parts.append(str(floor))
+        point_id = self.execution_page._current_point_id()
+        located = False
+        if point_id is not None:
+            row = self.execution_page._rows.get(int(point_id))
+            if row is not None:
+                point_name = str(row["point_name"] or "").strip()
+                if point_name:
+                    parts.append(point_name)
+                keys = row.keys()
+                latitude = row["gnss_latitude"] if "gnss_latitude" in keys else None
+                longitude = row["gnss_longitude"] if "gnss_longitude" in keys else None
+                if latitude is not None and longitude is not None:
+                    note = " · ".join(
+                        part
+                        for part in (
+                            str(row["point_floor"] or "").strip()
+                            if "point_floor" in keys
+                            else "",
+                            point_name,
+                            "最近一次入库定位",
+                        )
+                        if part
+                    )
+                    self.device_status.set_coordinate(latitude, longitude, note=note)
+                    located = True
+        if not located:
+            self.device_status.clear_point_location()
+        self.device_status.set_context(" · ".join(parts))
+
+    def _on_monitor_snapshot(self, snapshot: object) -> None:
+        """实时页每次采样把最新 GNSS 推到顶部位置块。"""
+        self.device_status.set_gnss(getattr(snapshot, "gnss", None))
 
     def _on_database_changed(self) -> None:
         self._syncing_project = True
@@ -303,8 +543,12 @@ class MainWindow(QMainWindow):
             self.execution_page.reload_projects()
             self.monitor_page.reload_projects()
             self.results_page.reload_projects()
+            self.trace_page.reload_projects()
+            self.site_cell_page.reload_projects()
+            self.geo_map_page.reload_projects()
         finally:
             self._syncing_project = False
+        self._update_context()
         self._show_status("数据库已更新，界面数据已重新加载")
 
     def _show_status(self, message: str) -> None:
@@ -424,9 +668,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _setup_shortcuts(self) -> None:
         self._shortcuts: list[QShortcut] = []
-        for index in range(6):
+        for index in range(len(self.NAV_ITEMS)):
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
-            shortcut.activated.connect(lambda i=index: self._switch_page(i))
+            shortcut.activated.connect(lambda i=index: self._switch_module(i))
             self._shortcuts.append(shortcut)
         refresh = QShortcut(QKeySequence("F5"), self)
         refresh.activated.connect(self._refresh_current_page)
@@ -445,19 +689,10 @@ class MainWindow(QMainWindow):
         self._shortcuts.append(pause)
 
     def _refresh_current_page(self) -> None:
-        index = self.stack.currentIndex()
-        if index == 0:
-            self.project_page.refresh()
-        elif index == 1:
-            self.point_page.reload_projects()
-        elif index == 2:
+        if self._current_page_key == "device":
             self.device_page.refresh()
-        elif index == 3:
-            self.execution_page.reload_projects()
-        elif index == 4:
-            self.monitor_page.reload_projects()
-        elif index == 5:
-            self.results_page.reload_projects()
+        else:
+            self._refresh_page(self._current_page_key)
         self._show_status("当前页面已刷新")
 
     def _restore_window(self) -> None:
@@ -474,13 +709,18 @@ class MainWindow(QMainWindow):
     def _restore_session(self) -> None:
         settings = self.context.settings
         if settings is None:
-            self._switch_page(0)
+            self._select_page("project")
             return
         project_id = settings.last_project_id()
         if project_id is not None and self.context.project_service.get_project(project_id) is not None:
             self._sync_project(project_id)
-        index = settings.last_page()
-        self._switch_page(index if 0 <= index < len(self.NAV_ITEMS) else 0)
+        page_key = settings.last_page_key()
+        if page_key not in self._pages:
+            index = settings.last_page()
+            page_key = (
+                self.PAGE_ORDER[index] if 0 <= index < len(self.PAGE_ORDER) else "project"
+            )
+        self._select_page(page_key)
 
     def _save_session(self) -> None:
         settings = self.context.settings
@@ -490,6 +730,7 @@ class MainWindow(QMainWindow):
         if project_id is not None:
             settings.set_last_project_id(project_id)
         settings.set_last_page(self.stack.currentIndex())
+        settings.set_last_page_key(self._current_page_key)
         settings.save_window(self.saveGeometry(), self.saveState())
         settings.sync()
 
@@ -504,6 +745,7 @@ class MainWindow(QMainWindow):
         self.monitor_page.stop()
         self.point_page.stop()
         self.project_page.stop()
+        self.trace_page.stop()
         if self.tray is not None:
             self.tray.hide()
         try:

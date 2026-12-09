@@ -1,4 +1,10 @@
-"""实时监测与分析页：实时核心参数 / 邻区 / 事件告警 / 趋势曲线 / 问题点位。"""
+"""实时监测与分析页：实时核心参数 / 邻区 / 事件告警 / 趋势曲线 / 问题点位。
+
+English: monitor sampling runs in a worker thread and emits immutable
+``LiveSnapshot`` objects. ``snapshot_ready`` is also consumed by MainWindow to
+push the latest GNSS into the persistent top bar, so do not reorder or replace
+it with direct widget access.
+"""
 
 from __future__ import annotations
 
@@ -69,6 +75,7 @@ class MonitorPage(QWidget):
     notify = pyqtSignal(str)
     project_changed = pyqtSignal(int)
     alert = pyqtSignal(str)
+    snapshot_ready = pyqtSignal(object)
 
     METRICS = (
         ("运营商", "operator"),
@@ -591,6 +598,7 @@ class MonitorPage(QWidget):
         self._update_neighbors(snapshot)
         self._add_events(snapshot)
         self._update_gnss(snapshot)
+        self.snapshot_ready.emit(snapshot)
 
     def _on_live_error(self, exc: object) -> None:
         self._busy = False

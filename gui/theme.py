@@ -1,6 +1,10 @@
 """界面主题：统一的浅色工程风 QSS + 信号等级配色。
 
 界面与数据分离，这里只负责"长什么样"，不含任何业务逻辑。
+
+English: object names in this QSS (``navButton``, ``deviceStatusBar``,
+``metricChip`` ...) are a cross-file styling contract. Rename them only
+together with the widget that sets ``setObjectName``.
 """
 
 from __future__ import annotations
@@ -45,12 +49,27 @@ QFrame#deviceStatusBar {
     border-bottom: 3px solid #2563eb;
 }
 QLabel#statusDevice { color: #f9fafb; font-size: 15px; font-weight: 700; }
-QLabel#statusMeta { color: #94a3b8; font-size: 12px; }
+QLabel#statusContext { color: #bfdbfe; font-size: 12px; font-weight: 600; }
+QLabel#statusMeta { color: #94a3b8; font-size: 11px; }
 QLabel#statusTime { color: #64748b; font-size: 11px; }
 QLabel#statusLed { font-size: 18px; }
 QFrame#metricChip { background: rgba(255, 255, 255, 0.08); border-radius: 6px; }
 QLabel#chipCaption { color: #94a3b8; font-size: 10px; }
 QLabel#chipValue { color: #f9fafb; font-size: 14px; font-weight: 600; }
+
+/* ---------------- 模块页内 Tab ---------------- */
+QTabWidget#moduleTabs::pane {
+    border: none; background: #f3f5f9;
+}
+QTabBar#moduleTabBar::tab {
+    background: #e8edf5; color: #475569; border: none;
+    border-top-left-radius: 7px; border-top-right-radius: 7px;
+    padding: 8px 20px; margin-right: 4px; font-size: 13px;
+}
+QTabBar#moduleTabBar::tab:selected {
+    background: #ffffff; color: #1d4ed8; font-weight: 700;
+}
+QTabBar#moduleTabBar::tab:hover { background: #dbeafe; color: #1e3a8a; }
 
 /* ---------------- 卡片 ---------------- */
 QFrame#card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 10px; }

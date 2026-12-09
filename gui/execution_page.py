@@ -1,9 +1,15 @@
-"""自动化测试执行页：单点 / 批量 / 暂停 / 继续 / 跳过 / 断点续测。"""
+"""自动化测试执行页：单点 / 批量 / 暂停 / 继续 / 跳过 / 断点续测。
+
+English threading contract: all adb/test work runs through ``TaskRunner``.
+Worker-thread results are marshalled back with pyqtSignals; widgets must only
+be touched on the GUI thread. ``QualityRequest`` blocks the worker until the
+operator answers, which is why it carries an explicit ``threading.Event``.
+"""
 
 from __future__ import annotations
 
+import sqlite3
 import threading
-from pathlib import Path
 from typing import Any
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
@@ -14,7 +20,6 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -30,14 +35,29 @@ from PyQt5.QtWidgets import (
 )
 
 from collector.network_probe import DEFAULT_PING_HOST, PING_HOST_PRESETS
-from db.models import CALL_RESULT, POINT_STATUS, PROJECT_STATUS, VOICE_QUALITY, label_of
+from db.models import (
+    CALL_RESULT,
+    PHOTO_DIRECTION,
+    POINT_STATUS,
+    PROJECT_STATUS,
+    VOICE_QUALITY,
+    label_of,
+)
 from gui.context import AppContext
-from gui.exporters import export_summary_csv, timestamp_name
+from gui.export_center import ExportCenterDialog
+from gui.export_paths import choose_export_path
 from gui.map_canvas import MapCanvas, MarkerVisual
 from gui.map_image import qimage_from_bytes
 from gui.preflight_dialog import PreflightDialog
 from gui.quality_dialog import QualityDialog
-from gui.widgets import Card, confirm, make_button, set_table_columns, show_error, show_info
+from gui.widgets import (
+    Card,
+    confirm,
+    format_coord,
+    make_button,
+    set_table_columns,
+    show_error,
+)
 from gui.workers import TaskRunner
 from services.preflight_service import PreflightReport, run_preflight
 from services.test_execution_service import PointOutcome, RunControl, TestOptions, TestProgress
@@ -52,7 +72,12 @@ _STATUS_COLORS = {
 
 
 class QualityRequest:
-    """工作线程 -> 主线程的人工质量选择请求（阻塞等待对话框）。"""
+    """工作线程 -> 主线程的人工质量选择请求（阻塞等待对话框）。
+
+    English: the worker owns ``done``; the GUI thread must set ``choice`` and
+    then call ``done.set()``. Never destroy the dialog without releasing it,
+    otherwise the test thread hangs.
+    """
 
     def __init__(self, index: int, call: Any) -> None:
         self.index = index
@@ -85,6 +110,7 @@ class ExecutionPage(QWidget):
 
     notify = pyqtSignal(str)
     project_changed = pyqtSignal(int)
+    context_changed = pyqtSignal()
     run_state_changed = pyqtSignal(bool, str)
     progress_changed = pyqtSignal(str)
     attention = pyqtSignal(str)
@@ -166,7 +192,7 @@ class ExecutionPage(QWidget):
         self.splitter.addWidget(self._build_points_card())
         self.splitter.addWidget(self._build_map_card())
         self.splitter.addWidget(self._build_log_card())
-        self.splitter.setSizes([520, 430, 380])
+        self.splitter.setSizes([680, 380, 310])  # 点位列表加「GPS坐标」列后留足宽度
         settings = self.context.settings
         sizes = settings.splitter_sizes("execution") if settings is not None else []
         if len(sizes) == 3:  # 旧版本的 2 列宽度直接丢弃，按新的三列默认值打开
@@ -231,6 +257,14 @@ class ExecutionPage(QWidget):
         self.resume_check.setChecked(True)
         self.upload_check = QCheckBox("测试上传速率")
         self.upload_check.setChecked(True)
+        # 可选步骤：每点开始前手机弹相机，按指南针朝向东/南/西/北各拍一张
+        self.photos_check = QCheckBox("采集四周照片（东/南/西/北）")
+        self.photos_check.setToolTip(
+            "勾选后每个点位开始时会拉起手机相机：按提示转动手机，"
+            "朝向进入目标象限并稳定后自动拍照，拍完 4 张自动回到电脑继续测试。\n"
+            "需要 APK 1.4.0+、手机解锁且已授权相机权限；每点约多耗 30~60 秒。\n"
+            "照片保存在软件目录 photos/ 下，并记录 SHA-256 校验值。"
+        )
 
         fields = [
             ("采样次数", self.samples_spin),
@@ -249,6 +283,7 @@ class ExecutionPage(QWidget):
             grid.addWidget(widget, row * 2 + 1, column)
         grid.addWidget(self.resume_check, 4, 0, 1, 2)
         grid.addWidget(self.upload_check, 4, 2, 1, 2)
+        grid.addWidget(self.photos_check, 5, 0, 1, 4)
         card.add_layout(grid)
 
         buttons = QHBoxLayout()
@@ -340,7 +375,7 @@ class ExecutionPage(QWidget):
         row.addWidget(self.points_info, 1)
         card.add_layout(row)
 
-        self.point_table = QTableWidget(0, 7)
+        self.point_table = QTableWidget(0, 8)
         self.point_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.point_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.point_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -348,8 +383,8 @@ class ExecutionPage(QWidget):
         self.point_table.verticalHeader().setVisible(False)
         set_table_columns(
             self.point_table,
-            ["测", "楼层", "点位", "状态", "进度", "RSRP", "SINR"],
-            [38, 56, 150, 72, 210, 74, 60],
+            ["测", "楼层", "点位", "状态", "进度", "RSRP", "SINR", "GPS坐标"],
+            [34, 44, 120, 62, 175, 56, 48, 150],
         )
         self.point_table.itemSelectionChanged.connect(self._show_point_detail)
         self.point_table.itemDoubleClicked.connect(self._on_point_row_double_clicked)
@@ -411,7 +446,7 @@ class ExecutionPage(QWidget):
         self.save_log_btn.clicked.connect(self._save_log)
         self.clear_log_btn = make_button("清空日志")
         self.clear_log_btn.clicked.connect(self._clear_log)
-        self.export_btn = make_button("导出结果 CSV", primary=True)
+        self.export_btn = make_button("导出结果…", primary=True)
         self.export_btn.clicked.connect(self._export_summary)
         tools.addWidget(self.copy_log_btn)
         tools.addWidget(self.save_log_btn)
@@ -476,6 +511,7 @@ class ExecutionPage(QWidget):
             self._map_follow_header = False
         if self._project_id is not None:
             self.project_changed.emit(self._project_id)
+        self.context_changed.emit()
 
     def _fill_floors(self, *, restore_saved: bool = False) -> None:
         current = None if restore_saved else self.floor_combo.currentData()
@@ -512,6 +548,7 @@ class ExecutionPage(QWidget):
             self.refresh_points()
         finally:
             self._map_follow_header = False
+        self.context_changed.emit()
 
     def refresh_points(self) -> None:
         previous_checked = self._checked_ids()
@@ -550,6 +587,9 @@ class ExecutionPage(QWidget):
             )
             rsrp = row["rsrp_avg"]
             sinr = row["sinr_avg"]
+            keys = row.keys()
+            latitude = row["gnss_latitude"] if "gnss_latitude" in keys else None
+            longitude = row["gnss_longitude"] if "gnss_longitude" in keys else None
             values = [
                 str(row["floor"] or ""),
                 str(row["point_name"] or ""),
@@ -557,6 +597,7 @@ class ExecutionPage(QWidget):
                 progress_text,
                 "—" if rsrp is None else f"{float(rsrp):g}",
                 "—" if sinr is None else f"{float(sinr):g}",
+                format_coord(latitude, longitude),
             ]
             check = QTableWidgetItem()
             check.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
@@ -576,6 +617,8 @@ class ExecutionPage(QWidget):
                 if column == 6 and sinr is not None:
                     value = float(sinr)
                     item.setForeground(QColor("#dc2626" if value <= 0 else "#334155"))
+                if column == 7:
+                    self._decorate_gps_item(item, row)
                 self.point_table.setItem(row_index, column, item)
             if status == "done":
                 done += 1
@@ -658,6 +701,7 @@ class ExecutionPage(QWidget):
         if point_id is None:
             self.detail_view.clear()
             self._sync_map_selection()
+            self.context_changed.emit()
             return
         try:
             detail = self.context.query_service.point_detail(point_id)
@@ -681,6 +725,8 @@ class ExecutionPage(QWidget):
                 f"下载 {self._num(performance.get('download_speed'))} Mbps，"
                 f"上传 {self._num(performance.get('upload_speed'))} Mbps"
             ),
+            self._gnss_line(point_id),
+            self._photo_line(point_id),
         ]
         stats = dict(detail.get("voice") or {})
         lines.append(
@@ -703,6 +749,7 @@ class ExecutionPage(QWidget):
             )
         self.detail_view.setPlainText("\n".join(lines))
         self._sync_map_selection()
+        self.context_changed.emit()
 
     @staticmethod
     def _num(value: object, unit: str = "") -> str:
@@ -711,6 +758,79 @@ class ExecutionPage(QWidget):
         if isinstance(value, float):
             return f"{value:g}{unit}"
         return f"{value}{unit}"
+
+    def _decorate_gps_item(self, item: QTableWidgetItem, row: sqlite3.Row) -> None:
+        """GPS 坐标列：有定位显示青色 + 定位时间/卫星数/精度，没定位显示灰色并说明原因。"""
+        keys = row.keys()
+        if (
+            "gnss_latitude" not in keys
+            or row["gnss_latitude"] is None
+            or row["gnss_longitude"] is None
+        ):
+            item.setForeground(QColor("#9ca3af"))
+            item.setToolTip(
+                "本点位暂无 GPS 坐标：点位测试时由手机采集"
+                "（需辅助 APK v1.2+ 且手机已定位，坐标入库后自动显示）"
+            )
+            return
+        item.setForeground(QColor("#0f766e"))
+        parts: list[str] = []
+        fix_time = row["gnss_fix_time"] if "gnss_fix_time" in keys else None
+        if not fix_time and "gnss_sample_time" in keys:
+            fix_time = row["gnss_sample_time"]
+        if fix_time:
+            parts.append(f"定位时间 {fix_time}")
+        satellites = row["satellite_count"] if "satellite_count" in keys else None
+        if satellites:
+            parts.append(f"卫星 {satellites} 颗")
+        used = row["gnss_used"] if "gnss_used" in keys else None
+        if used:
+            parts.append(f"参与定位 {used} 颗")
+        accuracy = row["gnss_accuracy"] if "gnss_accuracy" in keys else None
+        if accuracy is not None:
+            parts.append(f"水平精度 {float(accuracy):g} m")
+        item.setToolTip(" · ".join(parts) or "已记录 GPS 坐标")
+
+    def _gnss_line(self, point_id: int) -> str:
+        """点位详情里的定位行：显示入库的绝对坐标，没采到就说明原因，绝不显示 0,0。"""
+        try:
+            gnss = self.context.query_service.point_gnss(point_id) or {}
+        except Exception:  # noqa: BLE001 - 定位展示失败不影响详情
+            gnss = {}
+        if not gnss:
+            return "定位：未采集（点位测试时由手机采集，需辅助 APK v1.2+ 且手机已定位）"
+        parts: list[str] = []
+        if gnss.get("altitude") is not None:
+            parts.append(f"海拔 {float(gnss['altitude']):g} m")
+        if gnss.get("accuracy_h") is not None:
+            parts.append(f"水平精度 {float(gnss['accuracy_h']):g} m")
+        satellites = gnss.get("satellite_count")
+        used = gnss.get("used_in_fix")
+        if satellites:
+            parts.append(f"卫星 {satellites} 颗" + (f"/参与定位 {used}" if used else ""))
+        if gnss.get("fix_time") or gnss.get("sample_time"):
+            parts.append(f"定位时间 {gnss.get('fix_time') or gnss.get('sample_time')}")
+        suffix = "（" + "，".join(parts) + "）" if parts else ""
+        return f"定位：{format_coord(gnss.get('latitude'), gnss.get('longitude'))}{suffix}"
+
+    def _photo_line(self, point_id: int) -> str:
+        """点位详情里的四周照片行：显示张数、方向与哈希前缀；没拍就说明入口。"""
+        try:
+            photos = self.context.query_service.point_photos(point_id)
+        except Exception:  # noqa: BLE001 - 照片展示失败不影响详情
+            photos = []
+        if not photos:
+            return "四周照片：未采集（可在「执行参数」勾选「采集四周照片」后重测）"
+        labels = "、".join(
+            label_of(PHOTO_DIRECTION, str(photo.get("direction")), str(photo.get("direction") or ""))
+            for photo in photos
+        )
+        digest = str(photos[0].get("sha256") or "")[:12]
+        folder = str(photos[0].get("file_path") or "").rsplit("/", 1)[0]
+        text = f"四周照片：{len(photos)} 张（{labels}），SHA-256 {digest}…"
+        if folder:
+            text += f"，目录 {folder}"
+        return text
 
     # ------------------------------------------------------------------
     # 平面图（只读）：列表 <-> 地图双向联动
@@ -903,6 +1023,7 @@ class ExecutionPage(QWidget):
             "point_interval_s": self.point_interval_spin.value(),
             "resume": self.resume_check.isChecked(),
             "upload": self.upload_check.isChecked(),
+            "photos": self.photos_check.isChecked(),
             "preflight": self.preflight_check.isChecked(),
             "batch_range": str(self.batch_range_combo.currentData() or "checked"),
         }
@@ -937,6 +1058,8 @@ class ExecutionPage(QWidget):
                 self.resume_check.setChecked(bool(data["resume"]))
             if "upload" in data:
                 self.upload_check.setChecked(bool(data["upload"]))
+            if "photos" in data:
+                self.photos_check.setChecked(bool(data["photos"]))
             if "preflight" in data:
                 self.preflight_check.setChecked(bool(data["preflight"]))
             if data.get("batch_range"):
@@ -961,6 +1084,7 @@ class ExecutionPage(QWidget):
         self.call_number_edit.textChanged.connect(self._schedule_settings_save)
         self.resume_check.toggled.connect(self._schedule_settings_save)
         self.upload_check.toggled.connect(self._schedule_settings_save)
+        self.photos_check.toggled.connect(self._schedule_settings_save)
         self.preflight_check.toggled.connect(self._schedule_settings_save)
         self.batch_range_combo.currentIndexChanged.connect(self._schedule_settings_save)
 
@@ -998,6 +1122,7 @@ class ExecutionPage(QWidget):
             point_interval_s=self.point_interval_spin.value(),
             resume=self.resume_check.isChecked(),
             measure_upload=self.upload_check.isChecked(),
+            capture_photos=self.photos_check.isChecked(),
         )
 
     def start_current(self) -> None:
@@ -1072,6 +1197,7 @@ class ExecutionPage(QWidget):
             call_number=str(options.call_number or ""),
             voice_loops=int(options.call_loops or 1),
             ping_host=str(options.ping_host or ""),
+            capture_photos=bool(options.capture_photos),
         )
 
     def _begin_preflight(
@@ -1163,7 +1289,8 @@ class ExecutionPage(QWidget):
         self._append_log(
             f"开始{'批量' if batch else '单点'}测试：{len(targets)} 个点位，"
             f"采样 {options.sample_count} 次 / 间隔 {options.sample_interval_ms}ms，"
-            f"拨测 {options.call_loops} 次 × {options.call_hold_s:g}s"
+            f"拨测 {options.call_loops} 次 × {options.call_hold_s:g}s，"
+            f"四周照片{'开' if options.capture_photos else '关'}"
         )
         self.run_state_changed.emit(True, f"正在执行 {len(targets)} 个点位")
 
@@ -1288,7 +1415,13 @@ class ExecutionPage(QWidget):
         if not text:
             self.notify.emit("执行日志为空，没有可保存内容")
             return
-        path = self._choose_export_path("执行日志", "txt")
+        path = choose_export_path(
+            self,
+            self.context.settings,
+            "执行日志",
+            "txt",
+            caption="保存执行日志",
+        )
         if path is None:
             return
         try:
@@ -1309,43 +1442,19 @@ class ExecutionPage(QWidget):
         if self._project_id is None:
             show_error(self, "导出结果", "请先选择工程")
             return
-        project = self.context.project_service.get_project(self._project_id)
-        project_no = str(project["project_no"] or "").strip() if project is not None else ""
-        prefix = f"{project_no}_测试结果" if project_no else "测试结果"
-        path = self._choose_export_path(prefix, "csv")
-        if path is None:
-            return
-        try:
-            rows = self.context.query_service.export_rows(self._project_id)
-            export_summary_csv(path, rows)
-        except Exception as exc:  # noqa: BLE001
-            show_error(self, "导出结果", exc)
-            return
-        self._append_log(f"已导出结果 CSV：{path}（{len(rows)} 行）")
-        self.notify.emit(f"结果已导出：{path}")
-        show_info(self, "导出结果", f"已导出 {len(rows)} 行：\n{path}")
-
-    def _choose_export_path(self, prefix: str, suffix: str) -> Path | None:
-        settings = self.context.settings
-        start_dir = settings.export_dir() if settings is not None else ""
-        if not start_dir:
-            start_dir = str(Path.home())
-        default = str(Path(start_dir) / timestamp_name(prefix, suffix))
-        path_text, _filter = QFileDialog.getSaveFileName(
-            self,
-            "选择保存位置",
-            default,
-            f"{suffix.upper()} 文件 (*.{suffix});;所有文件 (*.*)",
+        dialog = ExportCenterDialog(
+            self.context,
+            self._project_id,
+            preselected=("summary",),
+            parent=self,
         )
-        if not path_text:
-            return None
-        path = Path(path_text)
-        if path.suffix.lower() != f".{suffix}":
-            path = path.with_suffix(f".{suffix}")
-        if settings is not None:
-            settings.set_export_dir(path.parent)
-            settings.sync()
-        return path
+        dialog.notify.connect(self.notify)
+        dialog.exec_()
+        if dialog.exported_files:
+            self._append_log(
+                f"已通过导出中心导出 {len(dialog.exported_files)} 个文件："
+                f"{dialog.exported_dir}"
+            )
 
     # ------------------------------------------------------------------
     # 后台回调 / 人工质量
@@ -1471,6 +1580,7 @@ class ExecutionPage(QWidget):
             getattr(self, "point_interval_spin", None),
             getattr(self, "resume_check", None),
             getattr(self, "upload_check", None),
+            getattr(self, "photos_check", None),
             getattr(self, "preflight_check", None),
             getattr(self, "check_all_btn", None),
             getattr(self, "uncheck_all_btn", None),

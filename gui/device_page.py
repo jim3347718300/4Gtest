@@ -39,6 +39,7 @@ from gui.widgets import (
     show_info,
 )
 from gui.workers import TaskRunner
+from collector.apk_probe import PHOTO_MIN_VERSION
 from services.device_service import ApkSetupResult, DeviceProfile, is_wireless_serial
 
 
@@ -204,7 +205,7 @@ class DevicePage(QWidget):
         self.apk_btn = make_button(
             "初始化手机（安装 APK）",
             primary=True,
-            tooltip="安装 apk/ 目录下最新的辅助 APK，并自动授予定位 / 电话权限；已安装时会重装修复",
+            tooltip="安装 apk/ 目录下最新的辅助 APK，并自动授予定位 / 电话 / 相机权限；已安装时会重装修复",
         )
         self.apk_btn.clicked.connect(self._initialize_apk)
         self.apk_asset_label = QLabel("")
@@ -367,6 +368,8 @@ class DevicePage(QWidget):
                         item.setForeground(QColor("#b91c1c"))
                     elif str(text) == "已就绪":
                         item.setForeground(QColor("#15803d"))
+                    elif str(text) == "版本过低":
+                        item.setForeground(QColor("#b45309"))
                     item.setToolTip(self._apk_errors.get(profile.serial, ""))
                 self.table.setItem(row, column, item)
         self.table.blockSignals(False)
@@ -596,7 +599,8 @@ class DevicePage(QWidget):
     def _apk_state_text(self, result: ApkSetupResult) -> str:
         status = result.status
         if status.ready:
-            return "已就绪"
+            # 1.0.0 只上报小区：ready 只代表权限/定位开关没问题，不能显示成「已就绪」
+            return "已就绪" if status.supports_gnss else "版本过低"
         if not status.installed:
             return "未安装"
         if status.location_mode == 0:
@@ -674,8 +678,13 @@ class DevicePage(QWidget):
             return
         state = self._apk_state_text(result)
         self._apk_states[serial] = state
-        if result.ready:
+        if result.ready and result.status.supports_gnss:
             self._apk_errors.pop(serial, None)
+        elif result.ready:
+            self._apk_errors[serial] = (
+                f"APK v{result.status.version or '?'} 版本过低：只上报小区、不采集 GPS 坐标，"
+                f"请点「初始化手机」升级到 apk/ 目录里的 {PHOTO_MIN_VERSION}"
+            )
         else:
             self._apk_errors[serial] = result.status.reason or result.message
         self._refresh_apk_views(serial)

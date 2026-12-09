@@ -82,7 +82,12 @@ def list_devices(client: AdbClient) -> list[DeviceEntry]:
 
 @dataclass(frozen=True)
 class DeviceInfo:
-    """采集时写进工程/日志的设备档案。"""
+    """采集时写进工程/日志的设备档案。
+
+    English: ``sim_operator_numeric`` is the SIM/registration PLMN. Keep it
+    separate from display text so ``operator_display_name`` can resolve
+    46015/46020 even when the vendor omits an alpha name.
+    """
 
     serial: str
     manufacturer: str = ""
@@ -95,6 +100,8 @@ class DeviceInfo:
     baseband: str = ""
     wireless: bool = False
     sim_operator_numeric: str = ""
+    sim_operator_alpha: str = ""
+    operator_alpha: str = ""
     network_type: str = ""
 
     def as_dict(self) -> dict[str, Any]:
@@ -110,6 +117,8 @@ class DeviceInfo:
             "baseband": self.baseband,
             "wireless": self.wireless,
             "sim_operator_numeric": self.sim_operator_numeric,
+            "sim_operator_alpha": self.sim_operator_alpha,
+            "operator_alpha": self.operator_alpha,
             "network_type": self.network_type,
         }
 
@@ -144,6 +153,18 @@ class DeviceInspector:
 
         props = self.fetch_props()
         target = serial or self.client.serial or ""
+        # English: prefer the SIM operator; fall back to the currently
+        # registered network operator for dual-SIM/roaming devices.
+        sim_numeric = (
+            first_slot(props.get("gsm.sim.operator.numeric", ""))
+            or first_slot(props.get("gsm.operator.numeric", ""))
+            or ""
+        )
+        sim_alpha = (
+            first_slot(props.get("gsm.sim.operator.alpha", ""))
+            or first_slot(props.get("gsm.operator.alpha", ""))
+            or ""
+        )
         return DeviceInfo(
             serial=target,
             manufacturer=props.get("ro.product.manufacturer", ""),
@@ -155,7 +176,9 @@ class DeviceInspector:
             abi=props.get("ro.product.cpu.abi", ""),
             baseband=first_slot(props.get("gsm.version.baseband", "")) or "",
             wireless=":" in target,
-            sim_operator_numeric=first_slot(props.get("gsm.operator.numeric", "")) or "",
+            sim_operator_numeric=sim_numeric,
+            sim_operator_alpha=sim_alpha,
+            operator_alpha=first_slot(props.get("gsm.operator.alpha", "")) or "",
             network_type=first_slot(props.get("gsm.network.type", "")) or "",
         )
 

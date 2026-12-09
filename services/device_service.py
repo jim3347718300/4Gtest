@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from collector.adb_client import AdbClient
-from collector.apk_probe import ApkProbe, ApkStatus, find_local_apk
+from collector.apk_probe import (
+    GNSS_MIN_VERSION,
+    PHOTO_MIN_VERSION,
+    ApkProbe,
+    ApkStatus,
+    find_local_apk,
+)
 from collector.config import CollectorConfig
 from collector.device import (
     DeviceEntry,
@@ -33,7 +39,7 @@ from collector.parsers.earfcn import band_from_earfcn
 from collector.parsers.props import NETWORK_TYPE_LABELS
 from collector.parsers.registry import parse_registry
 from collector.parsers.text_utils import operator_from_plmn
-from db.models import OPERATOR, TIME_FORMAT, label_of
+from db.models import TIME_FORMAT, operator_display_name
 
 _ENDPOINT_RE = re.compile(r"^(?P<host>[A-Za-z0-9_.\-]+):(?P<port>\d{2,5})$")
 
@@ -79,6 +85,8 @@ class SignalSnapshot:
     network_type: str = ""
     rat: str = ""
     operator_code: str | None = None
+    operator_alpha: str = ""
+    plmn: str | None = None
     rsrp: float | None = None
     rsrq: float | None = None
     sinr: float | None = None
@@ -98,7 +106,12 @@ class SignalSnapshot:
 
     @property
     def operator_label(self) -> str:
-        return label_of(OPERATOR, self.operator_code, "未知运营商")
+        return operator_display_name(
+            self.operator_code,
+            self.operator_alpha,
+            self.plmn,
+            "未知运营商",
+        )
 
     @property
     def quality(self) -> tuple[str, int]:
@@ -120,7 +133,11 @@ class SignalSnapshot:
 
 @dataclass(frozen=True)
 class DeviceProfile:
-    """设备列表的一行 + 详情面板数据。"""
+    """设备列表的一行 + 详情面板数据。
+
+    English: ``operator`` is already a display string; ``operator_code`` and
+    ``operator_plmn`` stay raw for filtering/export. Do not collapse them.
+    """
 
     serial: str
     state: str
@@ -134,6 +151,8 @@ class DeviceProfile:
     signal: SignalSnapshot | None = None
     wireless: bool = False
     error: str = ""
+    operator_plmn: str | None = None
+    operator_alpha: str = ""
 
     @property
     def online(self) -> bool:
@@ -280,11 +299,19 @@ class DeviceService:
         probe = self.apk_probe(target)
         status = probe.status(refresh=True)
         if status.ready and not force:
+            message = f"辅助 APK 已就绪（{_version_text(status)}），无需重复安装"
+            if not status.supports_gnss:
+                message += (
+                    f"；但 v{status.version or '?'} 只上报小区、不采集 GPS 坐标，"
+                    f"请升级到 {GNSS_MIN_VERSION}+"
+                )
+            elif not status.supports_photo:
+                message += f"；四周照片功能需升级到 {PHOTO_MIN_VERSION}+"
             return ApkSetupResult(
                 serial=target,
                 status=status,
                 action="ready",
-                message=f"辅助 APK 已就绪（{_version_text(status)}），无需重复安装",
+                message=message,
             )
 
         if status.installed and not force:
@@ -476,9 +503,17 @@ class DeviceService:
                 signal = self.signal(entry.serial)
             except CollectorError as exc:
                 error = error or str(exc)
+        operator_plmn = (
+            signal.plmn if signal and signal.plmn else None
+        ) or (info.sim_operator_numeric if info and info.sim_operator_numeric else None)
         operator_code = signal.operator_code if signal and signal.operator_code else None
-        if operator_code is None and info is not None and info.sim_operator_numeric:
-            operator_code = operator_from_plmn(info.sim_operator_numeric)
+        if operator_code is None and operator_plmn:
+            operator_code = operator_from_plmn(operator_plmn)
+        operator_alpha = ""
+        if signal is not None and signal.operator_alpha:
+            operator_alpha = signal.operator_alpha
+        elif info is not None:
+            operator_alpha = info.sim_operator_alpha or info.operator_alpha or ""
         network_type = signal.network_type if signal else ""
         if not network_type and info is not None and info.network_type:
             network_type = NETWORK_TYPE_LABELS.get(info.network_type.upper(), info.network_type)
@@ -489,12 +524,16 @@ class DeviceService:
             manufacturer=info.manufacturer if info else "",
             android=info.android_release if info else "",
             sdk=info.sdk if info else 0,
-            operator=label_of(OPERATOR, operator_code) if operator_code else "",
+            operator=operator_display_name(
+                operator_code, operator_alpha, operator_plmn, ""
+            ),
             operator_code=operator_code,
             network_type=network_type,
             signal=signal,
             wireless=wireless,
             error=error,
+            operator_plmn=operator_plmn,
+            operator_alpha=operator_alpha,
         )
 
     @staticmethod
@@ -518,6 +557,8 @@ class DeviceService:
             network_type="4G+" if metrics.network_mode == "LTE-A" else "4G",
             rat=metrics.network_mode,
             operator_code=metrics.operator,
+            operator_alpha=metrics.operator_alpha,
+            plmn=metrics.plmn,
             rsrp=metrics.rsrp,
             rsrq=metrics.rsrq,
             sinr=metrics.sinr,
